@@ -2577,16 +2577,13 @@
         "tags": ["Objects"],
         "operationId": "downloadObject",
         "summary": "Download an object",
-        "description": "Public objects can be downloaded anonymously. Private objects require either Authorization: Bearer <token> or a signed URL using expires and signature query parameters.",
+        "description": "Public objects can be downloaded anonymously. Private objects require either Authorization: Bearer <token> or a signed URL using the token query parameter.",
         "parameters": [
           {
             "$ref": "#/components/parameters/OptionalAuthorizationHeader"
           },
           {
-            "$ref": "#/components/parameters/DownloadExpiresQuery"
-          },
-          {
-            "$ref": "#/components/parameters/DownloadSignatureQuery"
+            "$ref": "#/components/parameters/SignedTokenQuery"
           },
           {
             "$ref": "#/components/parameters/DownloadQuery"
@@ -2823,6 +2820,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "signedUpload": []
           }
         ],
         "parameters": [
@@ -4768,6 +4768,92 @@
         ]
       }
     },
+    "/api/v1/sign/upload": {
+      "post": {
+        "tags": ["Signing"],
+        "operationId": "signUpload",
+        "summary": "Generate a signed upload authorization",
+        "description": "Creates a temporary authorization for one object PUT. The returned headers must be sent unchanged.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed upload authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedUploadEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, object metadata, size, or expiry.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "429": {
+            "description": "A request rate limit was exceeded.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to create the signed authorization.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "503": {
+            "description": "The shared rate-limit backend is unavailable.",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestIDHeader"
+          }
+        ]
+      }
+    },
+
     "/api/v1/sign/download": {
       "post": {
         "tags": ["Signing"],
@@ -4894,6 +4980,11 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "signedUpload": {
+        "type": "apiKey",
+        "in": "query",
+        "name": "token"
       }
     },
     "parameters": {
@@ -5072,21 +5163,11 @@
           "maxLength": 1024
         }
       },
-      "DownloadExpiresQuery": {
-        "name": "expires",
+      "SignedTokenQuery": {
+        "name": "token",
         "in": "query",
         "required": false,
-        "description": "UNIX timestamp used together with signature for signed private-object downloads.",
-        "schema": {
-          "type": "integer",
-          "format": "int64"
-        }
-      },
-      "DownloadSignatureQuery": {
-        "name": "signature",
-        "in": "query",
-        "required": false,
-        "description": "Signature used together with expires for signed private-object downloads.",
+        "description": "Opaque signed authorization returned by a signing endpoint.",
         "schema": {
           "type": "string"
         }
@@ -5604,13 +5685,103 @@
           }
         }
       },
+      "SignUploadRequest": {
+        "type": "object",
+        "required": ["bucket", "object_key", "max_size_bytes"],
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+            "minLength": 3,
+            "maxLength": 63
+          },
+          "object_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "max_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Maximum accepted request body size; cannot exceed APP_MAX_UPLOAD_SIZE_BYTES.",
+            "x-maximum-config": "APP_MAX_UPLOAD_SIZE_BYTES"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": ["public", "private"],
+            "default": "private"
+          },
+          "allow_overwrite": {
+            "type": "boolean",
+            "default": false
+          },
+          "original_filename": {
+            "type": "string",
+            "description": "Defaults to upload.bin after sanitization."
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Defaults to application/octet-stream."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Optional TTL governed by the signed URL TTL configuration."
+          }
+        }
+      },
+      "SignedUploadHeaders": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["Content-Type", "X-Allow-Overwrite", "X-Object-Visibility", "X-Original-Filename"],
+        "properties": {
+          "Content-Type": {
+            "type": "string"
+          },
+          "X-Allow-Overwrite": {
+            "type": "string",
+            "enum": ["true", "false"]
+          },
+          "X-Object-Visibility": {
+            "type": "string",
+            "enum": ["public", "private"]
+          },
+          "X-Original-Filename": {
+            "type": "string"
+          }
+        }
+      },
+      "SignedUploadResult": {
+        "type": "object",
+        "required": ["method", "path", "headers", "expires_at"],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": ["PUT"]
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative object path containing an opaque token query parameter."
+          },
+          "headers": {
+            "$ref": "#/components/schemas/SignedUploadHeaders"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+
       "SignedDownloadPathResult": {
         "type": "object",
         "required": ["path", "expires_at"],
         "properties": {
           "path": {
             "type": "string",
-            "description": "Relative API path including the expiry and signature query parameters. Resolve it against the current API Base URL."
+            "description": "Relative API path including an opaque token query parameter. Resolve it against the current API Base URL."
           },
           "expires_at": {
             "type": "integer",
@@ -6034,6 +6205,23 @@
           }
         ]
       },
+      "SignedUploadEnvelope": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnvelopeMetadata"
+          },
+          {
+            "type": "object",
+            "required": ["data"],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SignedUploadResult"
+              }
+            }
+          }
+        ]
+      },
+
       "SignedDownloadEnvelope": {
         "allOf": [
           {

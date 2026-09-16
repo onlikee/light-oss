@@ -45,7 +45,7 @@ func TestDifferentInvalidBearerTokensShareClientIPLimit(t *testing.T) {
 	}
 }
 
-func TestAuthenticatedBearerScopeLimitsAcrossClientIPs(t *testing.T) {
+func TestAuthenticatedIdentityLimitsAcrossClientIPs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ipLimiter := NewRateLimiter(100, 10, time.Hour, 10)
 	identityLimiter := NewRateLimiter(0.000001, 2, time.Hour, 10)
@@ -81,7 +81,7 @@ func TestAuthenticatedRouteBudgetsAreIndependent(t *testing.T) {
 	for _, path := range []string{"/management", "/upload", "/sign"} {
 		limiter := NewRateLimiter(0.000001, 1, time.Hour, 10)
 		group := protected.Group("")
-		group.Use(limiter.LimitByAuthenticatedBearer())
+		group.Use(limiter.LimitByAuthenticatedIdentity())
 		group.GET(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	}
 
@@ -328,7 +328,7 @@ func newTwoLevelRateLimitRouter(
 
 	protected := router.Group("")
 	protected.Use(NewTokenValidator([]string{"valid-token"}).RequireBearer())
-	protected.Use(identityLimiter.LimitByAuthenticatedBearer())
+	protected.Use(identityLimiter.LimitByAuthenticatedIdentity())
 	protected.GET("/protected", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	return router
 }

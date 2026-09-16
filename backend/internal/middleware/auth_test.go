@@ -17,7 +17,7 @@ func TestRequireBearerStoresValidatedHashedScope(t *testing.T) {
 	var scope string
 	router.GET("/protected", func(c *gin.Context) {
 		var ok bool
-		scope, ok = AuthenticatedBearerScope(c)
+		scope, ok = AuthenticatedIdentity(c)
 		if !ok {
 			t.Fatal("expected authenticated bearer scope")
 		}
@@ -50,7 +50,7 @@ func TestHasValidBearerDoesNotStoreScopeForInvalidToken(t *testing.T) {
 	if validator.HasValidBearer(c) {
 		t.Fatal("expected invalid token to be rejected")
 	}
-	if _, ok := AuthenticatedBearerScope(c); ok {
+	if _, ok := AuthenticatedIdentity(c); ok {
 		t.Fatal("invalid token must not create an authenticated scope")
 	}
 }

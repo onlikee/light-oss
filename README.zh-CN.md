@@ -30,7 +30,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - Bucket 创建、列表、删除，并级联清理对象和站点配置。
 - 对象上传、下载、元数据查询、列表、删除，以及 `public` / `private` 可见性。
 - Bearer Token 鉴权，用于私有 API 和私有对象访问。
-- 为 private 对象生成签名下载 URL。
+- 为 private 对象生成签名下载路径，并提供复用普通上传链路的单对象预签名上传。
 - 文件夹树、创建/删除文件夹、目录 entries、搜索、分页和文件夹 ZIP 下载。
 - 使用 `multipart/form-data` 和 manifest 批量上传文件夹。
 - 从 `bucket + root_prefix` 发布静态站点，支持自定义域名、首页文档、错误页文档和 SPA fallback。
@@ -178,7 +178,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 根目录 `.env` 用于 Docker Compose；容器内监听地址和存储根目录由 Compose 固定为 `:8080` 与 `/data/storage`，避免误用主机路径。
 - 本地后端/前端命令会优先读取根目录 `.env.personal`。
 - 浏览器 `localStorage` 中保存的前端设置会覆盖 `VITE_DEFAULT_API_BASE_URL` 和 `VITE_DEFAULT_BEARER_TOKEN`。
-- 签名下载接口返回相对 API 路径，前端使用当前 API Base URL 补全下载地址。
+- 签名接口返回相对 API 路径；预签名上传还会返回上传方必须原样发送的请求头。
 - `APP_STORAGE_MODE` 默认为 `local`，此时服务会按需创建 `APP_STORAGE_ROOT`；本地直跑时应使用本机路径，默认 Compose 使用 `/data/storage`。
 - `APP_STORAGE_MODE=shared-filesystem` 用于多实例共享文件卷。`APP_STORAGE_ROOT` 必须在启动前完成挂载，服务不会自动创建缺失目录；该卷必须提供 RWX、跨实例一致可见、同一文件系统内原子 rename，以及读/写/删除权限。根目录 `.storage-id` 会与数据库绑定，用来拒绝误挂其他卷的实例。
 - 对象配额以 MySQL 中的 `used_bytes` / `reserved_bytes` 台账为准；`APP_CHUNK_SIZE_BYTES` 控制流式预留块大小，`APP_STORAGE_STAGING_TTL_SECONDS` 控制崩溃后 staging 的回收期限。
@@ -207,7 +207,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 成功 JSON 响应通常为 `{"request_id":"...","data":...}`。
 - 失败 JSON 响应通常为 `{"request_id":"...","error":{"code":"...","message":"..."}}`。
 
-升级提示：旧的公开 `GET /healthz` 别名以及 `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` 变量已移除，请改用 `/livez`、`/readyz` 和 `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`。迁移 `000012_remove_legacy_schema` 会删除未使用的上传会话表和 `objects.is_deleted`；升级前如需保留历史会话数据请先备份，且新旧后端版本不可混跑。
+升级提示：对象签名路径现在统一使用一个不透明的 `token` 查询参数；升级前签发的 `expires` + `signature` 下载链接会失效，多实例部署需协调升级并重新签发链接。旧的公开 `GET /healthz` 别名以及 `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` 变量也已移除，请改用 `/livez`、`/readyz` 和 `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`。迁移 `000012_remove_legacy_schema` 会删除未使用的上传会话表和 `objects.is_deleted`；升级前如需保留历史会话数据请先备份，且新旧后端版本不可混跑。
 
 手动测试 API 时可以先设置：
 

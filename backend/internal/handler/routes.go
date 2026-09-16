@@ -25,11 +25,11 @@ func registerRoutes(router *gin.Engine, handler *apiHandler, deps Dependencies, 
 	protected.Use(deps.AuthValidator.RequireBearer())
 
 	health := protected.Group("")
-	health.Use(limiters.health.LimitByAuthenticatedBearer())
+	health.Use(limiters.health.LimitByAuthenticatedIdentity())
 	registerHealthRoutes(health, handler)
 
 	management := protected.Group("")
-	management.Use(limiters.management.LimitByAuthenticatedBearer())
+	management.Use(limiters.management.LimitByAuthenticatedIdentity())
 	registerSystemRoutes(management, handler)
 	registerBucketRoutes(management, handler)
 	registerExplorerRoutes(management, handler)
@@ -38,12 +38,20 @@ func registerRoutes(router *gin.Engine, handler *apiHandler, deps Dependencies, 
 	registerSiteRoutes(management, handler)
 
 	upload := protected.Group("")
-	upload.Use(limiters.upload.LimitByAuthenticatedBearer())
+	upload.Use(limiters.upload.LimitByAuthenticatedIdentity())
 	registerObjectUploadRoutes(upload, handler, deps)
 	registerSiteUploadRoutes(upload, handler, deps)
 
+	api.PUT(
+		"/buckets/:bucket/objects/*key",
+		handler.authorizeObjectUpload,
+		limiters.upload.LimitByAuthenticatedIdentity(),
+		middleware.MaxBodySize(deps.Config.MaxUploadSizeBytes),
+		handler.uploadObject,
+	)
+
 	sign := protected.Group("")
-	sign.Use(limiters.sign.LimitByAuthenticatedBearer())
+	sign.Use(limiters.sign.LimitByAuthenticatedIdentity())
 	registerSignRoutes(sign, handler)
 }
 
@@ -112,7 +120,6 @@ func registerSiteRoutes(management *gin.RouterGroup, handler *apiHandler) {
 
 func registerObjectUploadRoutes(upload *gin.RouterGroup, handler *apiHandler, deps Dependencies) {
 	upload.POST("/buckets/:bucket/objects/batch", middleware.MaxBodySize(deps.Config.MaxUploadSizeBytes), handler.uploadObjectBatch)
-	upload.PUT("/buckets/:bucket/objects/*key", middleware.MaxBodySize(deps.Config.MaxUploadSizeBytes), handler.uploadObject)
 }
 
 func registerSiteUploadRoutes(upload *gin.RouterGroup, handler *apiHandler, deps Dependencies) {
@@ -122,4 +129,5 @@ func registerSiteUploadRoutes(upload *gin.RouterGroup, handler *apiHandler, deps
 
 func registerSignRoutes(sign *gin.RouterGroup, handler *apiHandler) {
 	sign.POST("/sign/download", handler.signDownload)
+	sign.POST("/sign/upload", handler.signUpload)
 }

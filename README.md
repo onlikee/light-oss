@@ -30,7 +30,7 @@ It is not a full S3-compatible service. The current implementation focuses on a 
 - Bucket create/list/delete, including cascading object and site cleanup.
 - Object upload, download, metadata lookup, listing, deletion, and `public` / `private` visibility.
 - Bearer Token authentication for private APIs and private object access.
-- Signed download URLs for private objects.
+- Signed download paths for private objects and signed single-object uploads that reuse the ordinary upload pipeline.
 - Folder tree, folder creation/deletion, directory entries, search, pagination, and ZIP folder download.
 - Batch folder upload with `multipart/form-data` and a manifest.
 - Static site hosting from `bucket + root_prefix`, with custom domains, index document, error document, and SPA fallback.
@@ -178,7 +178,7 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 - Root `.env` is used by Docker Compose. Compose pins the in-container listener and storage root to `:8080` and `/data/storage` so host paths cannot leak into container configuration.
 - Root `.env.personal` is preferred by local backend/frontend commands when it exists.
 - Frontend settings saved in browser `localStorage` override `VITE_DEFAULT_API_BASE_URL` and `VITE_DEFAULT_BEARER_TOKEN`.
-- The signed download endpoint returns a relative API path, which the frontend resolves against its current API Base URL.
+- Signing endpoints return relative API paths. Signed uploads also return the exact request headers that the uploader must send unchanged.
 - `APP_STORAGE_MODE` defaults to `local`, in which case the service creates `APP_STORAGE_ROOT` as needed. Use a host path for direct local runs; the default Compose setup uses `/data/storage`.
 - `APP_STORAGE_MODE=shared-filesystem` selects an operator-provided shared volume. `APP_STORAGE_ROOT` must already be mounted because the service will not create a missing shared root. The volume must provide read-write-many access, coherent cross-instance visibility, atomic rename within one filesystem, and read/write/delete permissions. A root-level `.storage-id` sentinel is bound to MySQL so an instance mounted to a different volume is rejected.
 - Object quota is coordinated by the MySQL `used_bytes` / `reserved_bytes` ledger. `APP_CHUNK_SIZE_BYTES` controls streaming reservation increments, and `APP_STORAGE_STAGING_TTL_SECONDS` controls recovery of abandoned staging blobs.
@@ -207,7 +207,7 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 - Successful JSON responses usually use `{"request_id":"...","data":...}`.
 - Failed JSON responses usually use `{"request_id":"...","error":{"code":"...","message":"..."}}`.
 
-Upgrade note: the old public `GET /healthz` alias and `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` variables have been removed. Use `/livez`, `/readyz`, and `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`. Migration `000012_remove_legacy_schema` drops unused upload-session tables and `objects.is_deleted`; back up any historical session data before upgrading and do not run old and new backend versions together.
+Upgrade note: signed object paths now use one opaque `token` query parameter. Previously issued download links using `expires` and `signature` become invalid after this release, so coordinate multi-instance rollout and reissue links. The old public `GET /healthz` alias and `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` variables have also been removed. Use `/livez`, `/readyz`, and `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`. Migration `000012_remove_legacy_schema` drops unused upload-session tables and `objects.is_deleted`; back up any historical session data before upgrading and do not run old and new backend versions together.
 
 For manual API testing, set:
 

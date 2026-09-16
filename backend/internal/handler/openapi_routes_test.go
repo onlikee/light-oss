@@ -146,6 +146,10 @@ func assertOpenAPIRouteSecurity(
 		if !hasOpenAPISecurityScheme(requirements, "bearerAuth") {
 			t.Errorf("protected OpenAPI operation %s %s does not require bearerAuth", route.Method, route.Path)
 		}
+		if route == (openAPIRouteKey{Method: http.MethodPut, Path: "/api/v1/buckets/{bucket}/objects/{key}"}) &&
+			!hasOpenAPISecurityScheme(requirements, "signedUpload") {
+			t.Errorf("object upload OpenAPI operation does not accept signedUpload")
+		}
 	}
 }
 

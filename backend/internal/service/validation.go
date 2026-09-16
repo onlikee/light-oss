@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
@@ -151,7 +152,10 @@ func SanitizeOriginalFilename(name string) string {
 		return "upload.bin"
 	}
 	if len(candidate) > 255 {
-		return candidate[:255]
+		candidate = candidate[:255]
+		for !utf8.ValidString(candidate) {
+			candidate = candidate[:len(candidate)-1]
+		}
 	}
 
 	return candidate

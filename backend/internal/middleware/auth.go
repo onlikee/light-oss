@@ -16,7 +16,7 @@ type TokenValidator struct {
 	allowedScopes map[string]struct{}
 }
 
-const authenticatedBearerScopeKey = "authenticated_bearer_scope"
+const authenticatedIdentityKey = "authenticated_identity"
 
 func NewTokenValidator(tokens []string) *TokenValidator {
 	allowedScopes := make(map[string]struct{}, len(tokens))
@@ -45,7 +45,7 @@ func (v *TokenValidator) HasValidBearer(c *gin.Context) bool {
 		return false
 	}
 
-	c.Set(authenticatedBearerScopeKey, scope)
+	SetAuthenticatedIdentity(c, scope)
 	return true
 }
 
@@ -65,8 +65,12 @@ func (v *TokenValidator) validatedScope(authorization string) (string, bool) {
 	return scope, ok
 }
 
-func AuthenticatedBearerScope(c *gin.Context) (string, bool) {
-	scope, ok := c.Get(authenticatedBearerScopeKey)
+func SetAuthenticatedIdentity(c *gin.Context, identity string) {
+	c.Set(authenticatedIdentityKey, identity)
+}
+
+func AuthenticatedIdentity(c *gin.Context) (string, bool) {
+	scope, ok := c.Get(authenticatedIdentityKey)
 	if !ok {
 		return "", false
 	}

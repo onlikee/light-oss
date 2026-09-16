@@ -108,9 +108,9 @@ func (r *RateLimiter) LimitByClientIP() gin.HandlerFunc {
 	})
 }
 
-func (r *RateLimiter) LimitByAuthenticatedBearer() gin.HandlerFunc {
+func (r *RateLimiter) LimitByAuthenticatedIdentity() gin.HandlerFunc {
 	return r.middleware(func(c *gin.Context) (string, bool) {
-		scope, ok := AuthenticatedBearerScope(c)
+		scope, ok := AuthenticatedIdentity(c)
 		return "identity:" + scope, ok
 	})
 }
@@ -119,7 +119,7 @@ func (r *RateLimiter) middleware(key func(*gin.Context) (string, bool)) gin.Hand
 	return func(c *gin.Context) {
 		limiterKey, ok := key(c)
 		if !ok {
-			response.Error(c, apperrors.New(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token"))
+			response.Error(c, apperrors.New(http.StatusUnauthorized, "unauthorized", "authenticated identity is required"))
 			c.Abort()
 			return
 		}

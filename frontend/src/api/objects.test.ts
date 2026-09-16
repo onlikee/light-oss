@@ -209,10 +209,10 @@ describe("objects api helpers", () => {
     expect(
       buildApiURL(
         "https://api.localhost/",
-        "/api/v1/buckets/demo/objects/private.txt?expires=1&signature=test",
+        "/api/v1/buckets/demo/objects/private.txt?token=test",
       ),
     ).toBe(
-      "https://api.localhost/api/v1/buckets/demo/objects/private.txt?expires=1&signature=test",
+      "https://api.localhost/api/v1/buckets/demo/objects/private.txt?token=test",
     );
   });
 

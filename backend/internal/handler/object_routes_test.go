@@ -150,7 +150,7 @@ func TestPrivateObjectRequiresAuthOrSignature(t *testing.T) {
 	}
 
 	query := parsed.Query()
-	query.Set("signature", "broken")
+	query.Set("token", query.Get("token")+"broken")
 	parsed.RawQuery = query.Encode()
 	tamperedReq := httptest.NewRequest(http.MethodGet, parsed.RequestURI(), nil)
 	tamperedRec := httptest.NewRecorder()

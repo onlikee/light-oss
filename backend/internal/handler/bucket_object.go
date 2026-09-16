@@ -3,6 +3,7 @@ package handler
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -10,10 +11,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"light-oss/backend/internal/middleware"
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/pkg/response"
 	"light-oss/backend/internal/service"
+	"light-oss/backend/internal/signing"
 )
 
 type createBucketRequest struct {
@@ -27,6 +30,17 @@ type updateObjectVisibilityRequest struct {
 type signDownloadRequest struct {
 	Bucket           string `json:"bucket"`
 	ObjectKey        string `json:"object_key"`
+	ExpiresInSeconds *int64 `json:"expires_in_seconds"`
+}
+
+type signUploadRequest struct {
+	Bucket           string `json:"bucket"`
+	ObjectKey        string `json:"object_key"`
+	MaxSizeBytes     int64  `json:"max_size_bytes"`
+	Visibility       string `json:"visibility"`
+	AllowOverwrite   bool   `json:"allow_overwrite"`
+	OriginalFilename string `json:"original_filename"`
+	ContentType      string `json:"content_type"`
 	ExpiresInSeconds *int64 `json:"expires_in_seconds"`
 }
 
@@ -117,6 +131,52 @@ func (h *apiHandler) uploadObject(c *gin.Context) {
 	}
 
 	response.JSON(c, http.StatusCreated, objectToResponse(*object))
+}
+
+func (h *apiHandler) authorizeObjectUpload(c *gin.Context) {
+	token, hasToken := c.GetQuery("token")
+	if !hasToken {
+		if !h.authValidator.HasValidBearer(c) {
+			response.Error(c, apperrors.New(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token"))
+			c.Abort()
+			return
+		}
+		c.Next()
+		return
+	}
+
+	bucketName := c.Param("bucket")
+	objectKey := normalizeObjectKey(c.Param("key"))
+	claims, err := h.signService.VerifyUpload(bucketName, objectKey, token)
+	if err != nil {
+		response.Error(c, err)
+		c.Abort()
+		return
+	}
+	if !signedUploadHeadersMatch(c, claims) {
+		response.Error(c, apperrors.New(http.StatusUnauthorized, "invalid_signature", "signed upload headers do not match"))
+		c.Abort()
+		return
+	}
+	if c.Request.ContentLength > claims.MaxSizeBytes {
+		response.Error(c, apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds signed upload size"))
+		c.Abort()
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, claims.MaxSizeBytes)
+	middleware.SetAuthenticatedIdentity(c, claims.Identity)
+	c.Next()
+}
+
+func signedUploadHeadersMatch(c *gin.Context, claims *signing.UploadClaims) bool {
+	visibility, err := service.ParseVisibility(c.GetHeader("X-Object-Visibility"))
+	if err != nil {
+		return false
+	}
+	allowOverwrite, err := parseOptionalBool(c.GetHeader("X-Allow-Overwrite"))
+	return err == nil && claims.Visibility == string(visibility) && claims.AllowOverwrite == allowOverwrite &&
+		claims.OriginalFilename == service.SanitizeOriginalFilename(c.GetHeader("X-Original-Filename")) &&
+		claims.ContentType == service.NormalizeContentType(c.GetHeader("Content-Type"))
 }
 
 func (h *apiHandler) listObjects(c *gin.Context) {
@@ -221,8 +281,7 @@ func (h *apiHandler) serveObject(c *gin.Context, headOnly bool) {
 				return
 			}
 		} else if !h.authValidator.HasValidBearer(c) {
-			expiresAt, _ := strconv.ParseInt(c.Query("expires"), 10, 64)
-			if err := h.signService.VerifyDownload(bucketName, objectKey, expiresAt, c.Query("signature")); err != nil {
+			if err := h.signService.VerifyDownload(bucketName, objectKey, c.Query("token")); err != nil {
 				response.Error(c, err)
 				return
 			}
@@ -247,13 +306,10 @@ func (h *apiHandler) signDownload(c *gin.Context) {
 		response.Error(c, apperrors.New(http.StatusBadRequest, "invalid_request", "request body is invalid"))
 		return
 	}
-	expiresInSeconds := int64(0)
-	if req.ExpiresInSeconds != nil {
-		if *req.ExpiresInSeconds <= 0 {
-			response.Error(c, apperrors.New(http.StatusBadRequest, "invalid_expiry", "expires_in_seconds must be greater than zero"))
-			return
-		}
-		expiresInSeconds = *req.ExpiresInSeconds
+	expiresInSeconds, err := parseSignedExpiry(req.ExpiresInSeconds)
+	if err != nil {
+		response.Error(c, err)
+		return
 	}
 
 	path, expiresAt, err := h.signService.GenerateDownloadPath(req.Bucket, req.ObjectKey, expiresInSeconds)
@@ -266,6 +322,60 @@ func (h *apiHandler) signDownload(c *gin.Context) {
 		"path":       path,
 		"expires_at": expiresAt,
 	})
+}
+
+func (h *apiHandler) signUpload(c *gin.Context) {
+	var req signUploadRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, apperrors.New(http.StatusBadRequest, "invalid_request", "request body is invalid"))
+		return
+	}
+	expiresInSeconds, err := parseSignedExpiry(req.ExpiresInSeconds)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	identity, ok := middleware.AuthenticatedIdentity(c)
+	if !ok {
+		response.Error(c, apperrors.New(http.StatusUnauthorized, "unauthorized", "authenticated identity is required"))
+		return
+	}
+	signed, err := h.signService.GenerateUpload(service.SignUploadInput{
+		BucketName:       req.Bucket,
+		ObjectKey:        req.ObjectKey,
+		MaxSizeBytes:     req.MaxSizeBytes,
+		Visibility:       req.Visibility,
+		AllowOverwrite:   req.AllowOverwrite,
+		OriginalFilename: req.OriginalFilename,
+		ContentType:      req.ContentType,
+		ExpiresInSeconds: expiresInSeconds,
+		Identity:         identity,
+	}, h.cfg.MaxUploadSizeBytes)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.JSON(c, http.StatusOK, gin.H{
+		"method": http.MethodPut,
+		"path":   signed.Path,
+		"headers": gin.H{
+			"Content-Type":        signed.Claims.ContentType,
+			"X-Allow-Overwrite":   strconv.FormatBool(signed.Claims.AllowOverwrite),
+			"X-Object-Visibility": signed.Claims.Visibility,
+			"X-Original-Filename": url.PathEscape(signed.Claims.OriginalFilename),
+		},
+		"expires_at": signed.ExpiresAt,
+	})
+}
+
+func parseSignedExpiry(value *int64) (int64, error) {
+	if value == nil {
+		return 0, nil
+	}
+	if *value <= 0 {
+		return 0, apperrors.New(http.StatusBadRequest, "invalid_expiry", "expires_in_seconds must be greater than zero")
+	}
+	return *value, nil
 }
 
 func bucketToResponse(bucket model.Bucket) bucketResponse {
