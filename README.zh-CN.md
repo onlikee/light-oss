@@ -178,7 +178,9 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 根目录 `.env` 用于 Docker Compose；容器内监听地址和存储根目录由 Compose 固定为 `:8080` 与 `/data/storage`，避免误用主机路径。
 - 本地后端/前端命令会优先读取根目录 `.env.personal`。
 - 浏览器 `localStorage` 中保存的前端设置会覆盖 `VITE_DEFAULT_API_BASE_URL` 和 `VITE_DEFAULT_BEARER_TOKEN`。
-- 签名接口返回相对 API 路径；预签名上传还会返回上传方必须原样发送的请求头。
+- 签名接口返回相对 API 路径；预签名上传返回的每个请求头必须原样发送一次，客户端也必须保留新增的签发头。
+- 签发 JSON 与 multipart 上传使用原始文件名；只有单对象 PUT 的 `X-Original-Filename` 头在 HTTP 入口执行一次百分号解码，文件名中的字面百分号序列会保留。
+- 网关访问日志保留路径、状态码与耗时，但排除查询参数和 Referer，避免在访问日志中记录签名链接。
 - `APP_STORAGE_MODE` 默认为 `local`，此时服务会按需创建 `APP_STORAGE_ROOT`；本地直跑时应使用本机路径，默认 Compose 使用 `/data/storage`。
 - `APP_STORAGE_MODE=shared-filesystem` 用于多实例共享文件卷。`APP_STORAGE_ROOT` 必须在启动前完成挂载，服务不会自动创建缺失目录；该卷必须提供 RWX、跨实例一致可见、同一文件系统内原子 rename，以及读/写/删除权限。根目录 `.storage-id` 会与数据库绑定，用来拒绝误挂其他卷的实例。
 - 对象配额以 MySQL 中的 `used_bytes` / `reserved_bytes` 台账为准；`APP_CHUNK_SIZE_BYTES` 控制流式预留块大小，`APP_STORAGE_STAGING_TTL_SECONDS` 控制崩溃后 staging 的回收期限。

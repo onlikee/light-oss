@@ -178,7 +178,9 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 - Root `.env` is used by Docker Compose. Compose pins the in-container listener and storage root to `:8080` and `/data/storage` so host paths cannot leak into container configuration.
 - Root `.env.personal` is preferred by local backend/frontend commands when it exists.
 - Frontend settings saved in browser `localStorage` override `VITE_DEFAULT_API_BASE_URL` and `VITE_DEFAULT_BEARER_TOKEN`.
-- Signing endpoints return relative API paths. Signed uploads also return the exact request headers that the uploader must send unchanged.
+- Signing endpoints return relative API paths. Signed uploads also return the exact request headers that the uploader must send unchanged, each exactly once. Clients must preserve additional returned headers.
+- Signing JSON and multipart uploads accept raw filenames. Only the single-object PUT `X-Original-Filename` header is percent-decoded, once at the HTTP boundary; literal percent sequences are preserved in stored metadata.
+- Gateway access logs retain request paths, status codes, and timings but omit query strings and Referer headers to keep signed URLs out of access logs.
 - `APP_STORAGE_MODE` defaults to `local`, in which case the service creates `APP_STORAGE_ROOT` as needed. Use a host path for direct local runs; the default Compose setup uses `/data/storage`.
 - `APP_STORAGE_MODE=shared-filesystem` selects an operator-provided shared volume. `APP_STORAGE_ROOT` must already be mounted because the service will not create a missing shared root. The volume must provide read-write-many access, coherent cross-instance visibility, atomic rename within one filesystem, and read/write/delete permissions. A root-level `.storage-id` sentinel is bound to MySQL so an instance mounted to a different volume is rejected.
 - Object quota is coordinated by the MySQL `used_bytes` / `reserved_bytes` ledger. `APP_CHUNK_SIZE_BYTES` controls streaming reservation increments, and `APP_STORAGE_STAGING_TTL_SECONDS` controls recovery of abandoned staging blobs.

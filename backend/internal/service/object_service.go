@@ -76,7 +76,7 @@ func (s *ObjectService) Upload(ctx context.Context, input UploadObjectInput) (*m
 		return nil, err
 	}
 
-	visibility, err := ParseVisibility(input.Visibility)
+	metadata, err := normalizeUploadMetadata(input.Visibility, input.OriginalFilename, input.ContentType)
 	if err != nil {
 		return nil, err
 	}
@@ -103,12 +103,12 @@ func (s *ObjectService) Upload(ctx context.Context, input UploadObjectInput) (*m
 	object := &model.Object{
 		BucketName:       input.BucketName,
 		ObjectKey:        input.ObjectKey,
-		OriginalFilename: SanitizeOriginalFilename(input.OriginalFilename),
+		OriginalFilename: metadata.OriginalFilename,
 		StoragePath:      staged.StoragePath,
 		Size:             int64(staged.Size),
-		ContentType:      NormalizeContentType(input.ContentType),
+		ContentType:      metadata.ContentType,
 		ETag:             staged.ETag,
-		Visibility:       visibility,
+		Visibility:       metadata.Visibility,
 	}
 
 	var saved *model.Object

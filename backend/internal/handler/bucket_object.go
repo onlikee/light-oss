@@ -4,8 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,7 +14,6 @@ import (
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/pkg/response"
 	"light-oss/backend/internal/service"
-	"light-oss/backend/internal/signing"
 )
 
 type createBucketRequest struct {
@@ -111,17 +108,23 @@ func (h *apiHandler) uploadObject(c *gin.Context) {
 		return
 	}
 
+	filename, err := url.PathUnescape(c.GetHeader("X-Original-Filename"))
+	if err != nil {
+		response.Error(c, apperrors.New(http.StatusBadRequest, "invalid_request", "X-Original-Filename must be percent-encoded"))
+		return
+	}
+
 	object, err := h.objectService.Upload(c.Request.Context(), service.UploadObjectInput{
 		BucketName:       c.Param("bucket"),
 		ObjectKey:        normalizeObjectKey(c.Param("key")),
 		Visibility:       c.GetHeader("X-Object-Visibility"),
 		AllowOverwrite:   allowOverwrite,
-		OriginalFilename: c.GetHeader("X-Original-Filename"),
+		OriginalFilename: filename,
 		ContentType:      c.GetHeader("Content-Type"),
 		Body:             c.Request.Body,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "http: request body too large") {
+		if isRequestBodyTooLarge(err) {
 			response.Error(c, apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds configured upload size"))
 			return
 		}
@@ -147,36 +150,20 @@ func (h *apiHandler) authorizeObjectUpload(c *gin.Context) {
 
 	bucketName := c.Param("bucket")
 	objectKey := normalizeObjectKey(c.Param("key"))
-	claims, err := h.signService.VerifyUpload(bucketName, objectKey, token)
+	authorization, err := h.signService.VerifyUpload(bucketName, objectKey, token, c.Request.Header)
 	if err != nil {
 		response.Error(c, err)
 		c.Abort()
 		return
 	}
-	if !signedUploadHeadersMatch(c, claims) {
-		response.Error(c, apperrors.New(http.StatusUnauthorized, "invalid_signature", "signed upload headers do not match"))
-		c.Abort()
-		return
-	}
-	if c.Request.ContentLength > claims.MaxSizeBytes {
+	if c.Request.ContentLength > authorization.MaxSizeBytes {
 		response.Error(c, apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds signed upload size"))
 		c.Abort()
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, claims.MaxSizeBytes)
-	middleware.SetAuthenticatedIdentity(c, claims.Identity)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, authorization.MaxSizeBytes)
+	middleware.SetAuthenticatedIdentity(c, authorization.Identity)
 	c.Next()
-}
-
-func signedUploadHeadersMatch(c *gin.Context, claims *signing.UploadClaims) bool {
-	visibility, err := service.ParseVisibility(c.GetHeader("X-Object-Visibility"))
-	if err != nil {
-		return false
-	}
-	allowOverwrite, err := parseOptionalBool(c.GetHeader("X-Allow-Overwrite"))
-	return err == nil && claims.Visibility == string(visibility) && claims.AllowOverwrite == allowOverwrite &&
-		claims.OriginalFilename == service.SanitizeOriginalFilename(c.GetHeader("X-Original-Filename")) &&
-		claims.ContentType == service.NormalizeContentType(c.GetHeader("Content-Type"))
 }
 
 func (h *apiHandler) listObjects(c *gin.Context) {
@@ -355,17 +342,7 @@ func (h *apiHandler) signUpload(c *gin.Context) {
 		response.Error(c, err)
 		return
 	}
-	response.JSON(c, http.StatusOK, gin.H{
-		"method": http.MethodPut,
-		"path":   signed.Path,
-		"headers": gin.H{
-			"Content-Type":        signed.Claims.ContentType,
-			"X-Allow-Overwrite":   strconv.FormatBool(signed.Claims.AllowOverwrite),
-			"X-Object-Visibility": signed.Claims.Visibility,
-			"X-Original-Filename": url.PathEscape(signed.Claims.OriginalFilename),
-		},
-		"expires_at": signed.ExpiresAt,
-	})
+	response.JSON(c, http.StatusOK, signed)
 }
 
 func parseSignedExpiry(value *int64) (int64, error) {

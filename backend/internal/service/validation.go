@@ -3,7 +3,6 @@ package service
 import (
 	"net"
 	"net/http"
-	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -142,12 +141,9 @@ func ParseVisibility(value string) (model.Visibility, error) {
 }
 
 func SanitizeOriginalFilename(name string) string {
-	decoded := strings.TrimSpace(name)
-	if decodedValue, err := url.PathUnescape(decoded); err == nil {
-		decoded = decodedValue
-	}
+	trimmed := strings.TrimSpace(name)
 
-	candidate := path.Base(strings.ReplaceAll(decoded, "\\", "/"))
+	candidate := path.Base(strings.ReplaceAll(trimmed, "\\", "/"))
 	if candidate == "." || candidate == "/" || candidate == "" {
 		return "upload.bin"
 	}

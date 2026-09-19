@@ -5718,7 +5718,7 @@
           },
           "original_filename": {
             "type": "string",
-            "description": "Defaults to upload.bin after sanitization."
+            "description": "Raw filename, not percent-encoded. Defaults to upload.bin after sanitization; literal percent sequences are preserved."
           },
           "content_type": {
             "type": "string",
@@ -5734,7 +5734,8 @@
       },
       "SignedUploadHeaders": {
         "type": "object",
-        "additionalProperties": false,
+        "description": "Send every returned header exactly once with its exact value. Header names are case-insensitive. Clients must preserve additional headers.",
+        "additionalProperties": { "type": "string" },
         "required": ["Content-Type", "X-Allow-Overwrite", "X-Object-Visibility", "X-Original-Filename"],
         "properties": {
           "Content-Type": {

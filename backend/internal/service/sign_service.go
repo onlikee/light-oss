@@ -1,9 +1,11 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 )
 
 const (
+	signTokenVersion      = 1
 	signOperationDownload = "object-download"
 	signOperationUpload   = "object-upload"
 )
@@ -29,9 +32,44 @@ type SignUploadInput struct {
 }
 
 type SignedUpload struct {
-	Path      string
-	ExpiresAt int64
-	Claims    signing.UploadClaims
+	Method    string            `json:"method"`
+	Path      string            `json:"path"`
+	Headers   map[string]string `json:"headers"`
+	ExpiresAt int64             `json:"expires_at"`
+}
+
+type UploadAuthorization struct {
+	MaxSizeBytes int64
+	Identity     string
+}
+
+// Token serialization belongs to this service, not its HTTP callers or the MAC primitive.
+type signedClaims struct {
+	Version   int           `json:"v"`
+	Operation string        `json:"operation"`
+	Method    string        `json:"method"`
+	Bucket    string        `json:"bucket"`
+	ObjectKey string        `json:"object_key"`
+	ExpiresAt int64         `json:"expires_at"`
+	Upload    *uploadClaims `json:"upload,omitempty"`
+}
+
+type uploadClaims struct {
+	MaxSizeBytes     int64  `json:"max_size_bytes"`
+	Visibility       string `json:"visibility"`
+	AllowOverwrite   bool   `json:"allow_overwrite"`
+	OriginalFilename string `json:"original_filename"`
+	ContentType      string `json:"content_type"`
+	Identity         string `json:"identity"`
+}
+
+func (u uploadClaims) headers() map[string]string {
+	return map[string]string{
+		"Content-Type":        u.ContentType,
+		"X-Allow-Overwrite":   strconv.FormatBool(u.AllowOverwrite),
+		"X-Object-Visibility": u.Visibility,
+		"X-Original-Filename": url.PathEscape(u.OriginalFilename),
+	}
 }
 
 type SignService struct {
@@ -59,8 +97,8 @@ func (s *SignService) GenerateDownloadPath(bucketName string, objectKey string, 
 	if err != nil {
 		return "", 0, err
 	}
-	token, err := s.signer.Sign(signing.Claims{
-		Version:   signing.TokenVersion,
+	token, err := s.sign(signedClaims{
+		Version:   signTokenVersion,
 		Operation: signOperationDownload,
 		Method:    http.MethodGet,
 		Bucket:    bucketName,
@@ -83,31 +121,27 @@ func (s *SignService) GenerateUpload(input SignUploadInput, systemMaxSize int64)
 	if input.MaxSizeBytes <= 0 || input.MaxSizeBytes > systemMaxSize {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_upload_size", "max_size_bytes must be greater than zero and not exceed the configured upload size")
 	}
-	visibility, err := ParseVisibility(input.Visibility)
+	metadata, err := normalizeUploadMetadata(input.Visibility, input.OriginalFilename, input.ContentType)
 	if err != nil {
 		return nil, err
 	}
 	if input.Identity == "" {
 		return nil, apperrors.New(http.StatusUnauthorized, "unauthorized", "authenticated identity is required")
 	}
-	contentType := NormalizeContentType(input.ContentType)
-	if strings.ContainsAny(contentType, "\r\n") {
-		return nil, apperrors.New(http.StatusBadRequest, "invalid_content_type", "content_type must be a valid HTTP header value")
-	}
 	expiresAt, err := s.expiry(input.ExpiresInSeconds)
 	if err != nil {
 		return nil, err
 	}
-	upload := signing.UploadClaims{
+	upload := uploadClaims{
 		MaxSizeBytes:     input.MaxSizeBytes,
-		Visibility:       string(visibility),
+		Visibility:       string(metadata.Visibility),
 		AllowOverwrite:   input.AllowOverwrite,
-		OriginalFilename: SanitizeOriginalFilename(input.OriginalFilename),
-		ContentType:      contentType,
+		OriginalFilename: metadata.OriginalFilename,
+		ContentType:      metadata.ContentType,
 		Identity:         input.Identity,
 	}
-	token, err := s.signer.Sign(signing.Claims{
-		Version:   signing.TokenVersion,
+	token, err := s.sign(signedClaims{
+		Version:   signTokenVersion,
 		Operation: signOperationUpload,
 		Method:    http.MethodPut,
 		Bucket:    input.BucketName,
@@ -119,9 +153,10 @@ func (s *SignService) GenerateUpload(input SignUploadInput, systemMaxSize int64)
 		return nil, apperrors.Wrap(http.StatusInternalServerError, "signing_failed", "failed to sign upload", err)
 	}
 	return &SignedUpload{
+		Method:    http.MethodPut,
 		Path:      signedObjectPath(input.BucketName, input.ObjectKey, token),
 		ExpiresAt: expiresAt,
-		Claims:    upload,
+		Headers:   upload.headers(),
 	}, nil
 }
 
@@ -136,7 +171,7 @@ func (s *SignService) VerifyDownload(bucketName string, objectKey string, token 
 	return nil
 }
 
-func (s *SignService) VerifyUpload(bucketName string, objectKey string, token string) (*signing.UploadClaims, error) {
+func (s *SignService) VerifyUpload(bucketName string, objectKey string, token string, headers http.Header) (*UploadAuthorization, error) {
 	claims, err := s.verify(token)
 	if err != nil {
 		return nil, err
@@ -144,21 +179,39 @@ func (s *SignService) VerifyUpload(bucketName string, objectKey string, token st
 	if claims.Operation != signOperationUpload || claims.Method != http.MethodPut || claims.Bucket != bucketName || claims.ObjectKey != objectKey || claims.Upload == nil {
 		return nil, invalidSignature()
 	}
-	return claims.Upload, nil
+	for name, expected := range claims.Upload.headers() {
+		values := headers.Values(name)
+		if len(values) != 1 || values[0] != expected {
+			return nil, invalidSignature()
+		}
+	}
+	return &UploadAuthorization{MaxSizeBytes: claims.Upload.MaxSizeBytes, Identity: claims.Upload.Identity}, nil
 }
 
-func (s *SignService) verify(token string) (signing.Claims, error) {
+func (s *SignService) verify(token string) (signedClaims, error) {
 	if token == "" {
-		return signing.Claims{}, invalidSignature()
+		return signedClaims{}, invalidSignature()
 	}
-	claims, err := s.signer.Verify(token)
+	payload, err := s.signer.Verify(token)
 	if err != nil {
-		return signing.Claims{}, invalidSignature()
+		return signedClaims{}, invalidSignature()
+	}
+	var claims signedClaims
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Version != signTokenVersion {
+		return signedClaims{}, invalidSignature()
 	}
 	if time.Now().UTC().Unix() > claims.ExpiresAt {
-		return signing.Claims{}, apperrors.New(http.StatusUnauthorized, "signature_expired", "signature has expired")
+		return signedClaims{}, apperrors.New(http.StatusUnauthorized, "signature_expired", "signature has expired")
 	}
 	return claims, nil
+}
+
+func (s *SignService) sign(claims signedClaims) (string, error) {
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	return s.signer.Sign(payload), nil
 }
 
 func (s *SignService) expiry(seconds int64) (int64, error) {
