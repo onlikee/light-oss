@@ -51,7 +51,11 @@ func (s *BlobLifecycleService) Publish(
 		}
 
 		if len(releasedPaths) > 0 {
-			if err := blobRepo.ReleaseReferences(ctx, releasedPaths, time.Now().UTC(), blobLedgerWriteBatchSize); err != nil {
+			now, err := blobRepo.DatabaseTime(ctx)
+			if err != nil {
+				return err
+			}
+			if err := blobRepo.ReleaseReferences(ctx, releasedPaths, now, blobLedgerWriteBatchSize); err != nil {
 				return err
 			}
 			cleanupQueued = true
@@ -92,16 +96,7 @@ func (s *BlobLifecycleService) Publish(
 	}
 
 	if cleanupQueued {
-		if s.runCleanup != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			if err := s.runCleanup(cleanupCtx); err != nil {
-				s.logger.Warn("immediate storage cleanup failed", zap.Error(err))
-			}
-			cancel()
-		}
-		if s.wakeCleanup != nil {
-			s.wakeCleanup()
-		}
+		s.triggerCleanup(ctx)
 	}
 	return nil
 }
@@ -167,8 +162,11 @@ func (s *BlobLifecycleService) confirmPublishOutcome(
 			outcome = publishOutcomeCommitted
 			return nil
 		case allRolledBack:
-			now := time.Now().UTC()
 			txRepo := s.blobRepo.WithDB(tx)
+			now, err := txRepo.DatabaseTime(ctx)
+			if err != nil {
+				return err
+			}
 			if err := txRepo.SealStagingForCleanupBatch(ctx, ids, now, blobLedgerWriteBatchSize); err != nil {
 				return err
 			}

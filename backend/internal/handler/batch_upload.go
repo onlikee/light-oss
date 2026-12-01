@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -51,27 +53,21 @@ func (h *apiHandler) uploadObjectBatch(c *gin.Context) {
 		_ = os.RemoveAll(tempDir)
 	}()
 
-	fileParts, formValues, err := readBatchMultipartRequest(reader, tempDir)
+	form, err := readBatchMultipartRequest(reader, tempDir, h.cfg.MaxMultipartMemoryBytes, "prefix", "visibility")
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 
-	manifest, err := parseUploadBatchManifestValue(formValues["manifest"])
-	if err != nil {
-		response.Error(c, err)
-		return
-	}
-
-	prefix := strings.TrimSpace(formValues["prefix"])
-	visibility := strings.TrimSpace(formValues["visibility"])
+	prefix := strings.TrimSpace(form.values["prefix"])
+	visibility := strings.TrimSpace(form.values["visibility"])
 	allowOverwrite, err := parseOptionalBool(c.GetHeader("X-Allow-Overwrite"))
 	if err != nil {
 		response.Error(c, apperrors.New(http.StatusBadRequest, "invalid_request", "X-Allow-Overwrite must be true or false"))
 		return
 	}
 
-	items, err := buildUploadBatchItemsFromManifest(fileParts, manifest)
+	items, err := buildUploadBatchItemsFromManifest(form.files, form.manifest)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -148,83 +144,145 @@ func buildUploadBatchItemsFromManifest(
 	return items, nil
 }
 
-func readBatchMultipartRequest(
-	reader *multipart.Reader,
-	tempDir string,
-) (map[string]*streamedUploadBatchFile, map[string]string, error) {
-	fileParts := make(map[string]*streamedUploadBatchFile)
-	formValues := make(map[string]string)
+type batchMultipartForm struct {
+	files    map[string]*streamedUploadBatchFile
+	values   map[string]string
+	manifest []uploadBatchManifestItemRequest
+}
 
+func readBatchMultipartRequest(reader *multipart.Reader, tempDir string, metadataBudget int64, fields ...string) (*batchMultipartForm, error) {
+	form := &batchMultipartForm{
+		files:  make(map[string]*streamedUploadBatchFile),
+		values: make(map[string]string),
+	}
+	// A nonpositive file-memory setting still permits ordinary form fields,
+	// just as net/http does for disk-backed multipart forms.
+	if metadataBudget <= 0 {
+		metadataBudget = 8 << 20
+	}
+	fileCount := 0
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			if isRequestBodyTooLarge(err) {
-				return nil, nil, apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds configured upload size")
-			}
-
-			return nil, nil, apperrors.New(http.StatusBadRequest, "invalid_multipart_request", "multipart form is invalid")
+			return nil, multipartReadError(err)
 		}
 
-		formName := strings.TrimSpace(part.FormName())
-		if formName == "" {
-			if err := drainMultipartPart(part); err != nil {
-				return nil, nil, err
-			}
-			continue
-		}
-
-		if part.FileName() == "" {
-			value, err := readMultipartFieldValue(part)
-			if err != nil {
-				return nil, nil, err
-			}
-			if _, exists := formValues[formName]; !exists {
-				formValues[formName] = value
-			}
-			continue
-		}
-
+		name := strings.TrimSpace(part.FormName())
 		filename := part.FileName()
-		contentType := part.Header.Get("Content-Type")
-		tempPath, size, err := writeMultipartFilePart(tempDir, part)
-		if err != nil {
-			return nil, nil, err
+		if filename != "" {
+			fileCount++
+			if fileCount > service.MaxBatchUploadItems {
+				return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "batch contains too many file parts")
+			}
 		}
 
-		filePart, exists := fileParts[formName]
-		if !exists {
-			fileParts[formName] = &streamedUploadBatchFile{
-				Filename:    filename,
-				ContentType: contentType,
+		_, haveValue := form.values[name]
+		wantManifest := name == "manifest" && form.manifest == nil
+		switch {
+		case name != "" && filename != "":
+			if previous := form.files[name]; previous != nil {
+				previous.PartCount++
+				break
+			}
+			contentType := part.Header.Get("Content-Type")
+			metadataBudget -= int64(len(name) + len(filename) + len(contentType))
+			if metadataBudget < 0 {
+				return nil, multipartMetadataTooLarge()
+			}
+			tempPath, size, err := writeMultipartFilePart(tempDir, part)
+			if err != nil {
+				return nil, err
+			}
+			form.files[strings.Clone(name)] = &streamedUploadBatchFile{
+				Filename:    strings.Clone(filename),
+				ContentType: strings.Clone(contentType),
 				TempPath:    tempPath,
 				Size:        size,
 				PartCount:   1,
 			}
 			continue
+		case filename == "" && (wantManifest || (!haveValue && slices.Contains(fields, name))):
+			raw, err := readMultipartMetadata(part, metadataBudget)
+			if err != nil {
+				return nil, err
+			}
+			metadataBudget -= int64(len(raw))
+			if wantManifest {
+				form.manifest, err = parseUploadBatchManifestValue(raw)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				form.values[strings.Clone(name)] = strings.TrimSpace(string(raw))
+			}
+			continue
 		}
 
-		filePart.PartCount++
+		// Ignore unused and repeated fields without buffering their contents.
+		if err := drainMultipartPart(part); err != nil {
+			return nil, err
+		}
 	}
-
-	return fileParts, formValues, nil
+	if form.manifest == nil {
+		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest is required")
+	}
+	return form, nil
 }
 
-func parseUploadBatchManifestValue(rawManifest string) ([]uploadBatchManifestItemRequest, error) {
-	if strings.TrimSpace(rawManifest) == "" {
-		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest is required")
+func readMultipartMetadata(part *multipart.Part, remaining int64) ([]byte, error) {
+	raw, err := io.ReadAll(http.MaxBytesReader(nil, part, remaining))
+	if err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) && limit.Limit == remaining {
+			return nil, multipartMetadataTooLarge()
+		}
+		return nil, multipartReadError(err)
+	}
+	return raw, nil
+}
+
+func multipartMetadataTooLarge() error {
+	return apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "multipart metadata exceeds the configured size limit")
+}
+
+func multipartReadError(err error) error {
+	if isRequestBodyTooLarge(err) {
+		return apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds configured upload size")
+	}
+	return apperrors.New(http.StatusBadRequest, "invalid_multipart_request", "multipart form is invalid")
+}
+
+func parseUploadBatchManifestValue(raw []byte) ([]uploadBatchManifestItemRequest, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	invalid := apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest is invalid")
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('[') {
+		return nil, invalid
 	}
 
 	var manifest []uploadBatchManifestItemRequest
-	if err := json.Unmarshal([]byte(rawManifest), &manifest); err != nil {
-		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest is invalid")
+	for decoder.More() {
+		if len(manifest) == service.MaxBatchUploadItems {
+			return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest contains too many files")
+		}
+		var item uploadBatchManifestItemRequest
+		if err := decoder.Decode(&item); err != nil {
+			return nil, invalid
+		}
+		manifest = append(manifest, item)
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim(']') {
+		return nil, invalid
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, invalid
 	}
 	if len(manifest) == 0 {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at least one file")
 	}
-
 	return manifest, nil
 }
 
@@ -241,22 +299,6 @@ func getSingleStreamedMultipartFile(
 	}
 
 	return filePart, nil
-}
-
-func readMultipartFieldValue(part *multipart.Part) (string, error) {
-	rawValue, err := io.ReadAll(part)
-	if err != nil {
-		if isRequestBodyTooLarge(err) {
-			return "", apperrors.New(http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds configured upload size")
-		}
-
-		return "", apperrors.New(http.StatusBadRequest, "invalid_multipart_request", "multipart form is invalid")
-	}
-	if err := part.Close(); err != nil {
-		return "", apperrors.New(http.StatusBadRequest, "invalid_multipart_request", "multipart form is invalid")
-	}
-
-	return strings.TrimSpace(string(rawValue)), nil
 }
 
 func writeMultipartFilePart(tempDir string, part *multipart.Part) (string, uint64, error) {
@@ -308,5 +350,6 @@ func drainMultipartPart(part *multipart.Part) error {
 }
 
 func isRequestBodyTooLarge(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "http: request body too large")
+	var tooLarge *http.MaxBytesError
+	return errors.As(err, &tooLarge)
 }

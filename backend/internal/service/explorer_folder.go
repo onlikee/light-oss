@@ -96,11 +96,11 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 				return apperrors.Wrap(500, "folder_delete_failed", "failed to move folder to recycle bin", err)
 			}
 
-			deleted, err := objectRepo.HardDeleteByIDs(ctx, objectIDs(objects))
+			deleted, err := deleteObjectIDsInBatches(ctx, objectIDs(objects), objectRepo.HardDeleteByIDs)
 			if err != nil {
 				return apperrors.Wrap(500, "folder_delete_failed", "failed to delete folder", err)
 			}
-			if deleted == 0 {
+			if deleted != int64(len(objects)) {
 				return gorm.ErrRecordNotFound
 			}
 

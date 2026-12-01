@@ -26,8 +26,6 @@ type ObjectRepository struct {
 	db *gorm.DB
 }
 
-const objectKeyPrefixLikeClause = "object_key LIKE ? ESCAPE '!'"
-
 func NewObjectRepository(db *gorm.DB) *ObjectRepository {
 	return &ObjectRepository{db: db}
 }

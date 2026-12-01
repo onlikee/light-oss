@@ -41,7 +41,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 后端：Go 1.22+、Gin、GORM、golang-migrate
 - 前端：React、TypeScript、Vite、TanStack Query、Axios
 - UI：Tailwind CSS、Radix / shadcn 风格组件
-- 数据库：MySQL 8.x
+- 数据库：MySQL 8.x（最低 8.0.17）
 - 网关：Nginx
 
 ## 项目结构
@@ -67,7 +67,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - Go 1.22+
 - Node.js 20+
 - npm
-- MySQL 8.x
+- MySQL 8.x（最低 8.0.17）
 - Docker Desktop 或 Docker Engine，如果使用 Compose
 
 ### 本地开发
@@ -175,6 +175,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 
 ## 配置说明
 
+- 批量上传和目录站点发布每次最多接受 2,000 个文件。整个请求受 `APP_MAX_UPLOAD_SIZE_BYTES` 限制。保留的清单、表单字段和文件描述信息共用 `APP_MAX_MULTIPART_MEMORY_BYTES` 字节的预算（未配置或非正值时为 8 MiB），文件内容写入临时目录。
 - 根目录 `.env` 用于 Docker Compose；容器内监听地址和存储根目录由 Compose 固定为 `:8080` 与 `/data/storage`，避免误用主机路径。
 - 本地后端/前端命令会优先读取根目录 `.env.personal`。
 - 浏览器 `localStorage` 中保存的前端设置会覆盖 `VITE_DEFAULT_API_BASE_URL` 和 `VITE_DEFAULT_BEARER_TOKEN`。
@@ -198,7 +199,6 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - OpenAPI 文档：`backend/docs/openapi.apifox.json`
 - 上传性能烟测：`backend/docs/upload-performance-baseline.zh-CN.md`
 - Blob 台账、对账与迁移操作：`backend/docs/storage-lifecycle-operations.zh-CN.md`
-- 历史 schema 清理说明：`backend/docs/legacy-upload-session-tables.zh-CN.md`
 - 后端代码组织约定：`backend/docs/code-organization.zh-CN.md`
 - 主要鉴权 API 前缀：`/api/v1`
 - 存活检查：`GET /livez`；就绪检查：`GET /readyz`
@@ -209,7 +209,9 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 成功 JSON 响应通常为 `{"request_id":"...","data":...}`。
 - 失败 JSON 响应通常为 `{"request_id":"...","error":{"code":"...","message":"..."}}`。
 
-升级提示：对象签名路径现在统一使用一个不透明的 `token` 查询参数；升级前签发的 `expires` + `signature` 下载链接会失效，多实例部署需协调升级并重新签发链接。旧的公开 `GET /healthz` 别名以及 `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` 变量也已移除，请改用 `/livez`、`/readyz` 和 `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`。迁移 `000012_remove_legacy_schema` 会删除未使用的上传会话表和 `objects.is_deleted`；升级前如需保留历史会话数据请先备份，且新旧后端版本不可混跑。
+升级提示：对象签名路径现在统一使用一个不透明的 `token` 查询参数；升级前签发的 `expires` + `signature` 下载链接会失效，多实例部署需协调升级并重新签发链接。旧的公开 `GET /healthz` 别名以及 `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` 变量也已移除，请改用 `/livez`、`/readyz` 和 `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`。
+
+数据库升级需要 MySQL 8.0.17 或更高的 8.x 版本。空库依次应用合并后的 v1 基线和 v13，已使用该基线的 v1 数据库可以原地升级。v13 保留已有对象键的拼写，并区分大小写和重音。新增的键在原排序规则下重名时，回滚会失败。使用历史 v1 至 v12 迁移链建库的实例需要单独迁移数据。升级前同步备份数据库与 Blob 卷，并核对数据库结构。[数据库迁移手册](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
 手动测试 API 时可以先设置：
 

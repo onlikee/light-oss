@@ -9,6 +9,8 @@ import (
 	"light-oss/backend/internal/model"
 )
 
+const recycleBinInsertBatchSize = 100
+
 type RecycleBinCursor struct {
 	DeletedAt time.Time
 	ID        uint64
@@ -41,7 +43,7 @@ func (r *RecycleBinRepository) CreateBatch(ctx context.Context, items []model.Re
 		return nil
 	}
 
-	return r.db.WithContext(ctx).Create(&items).Error
+	return r.db.WithContext(ctx).CreateInBatches(&items, recycleBinInsertBatchSize).Error
 }
 
 func (r *RecycleBinRepository) Find(ctx context.Context, id uint64) (*model.RecycleBinObject, error) {

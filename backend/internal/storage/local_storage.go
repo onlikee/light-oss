@@ -22,7 +22,8 @@ type StoredFile struct {
 }
 
 type LocalStorage struct {
-	root string
+	root          string
+	syncDirectory func(string) error
 }
 
 type ManagedFileInfo struct {
@@ -35,7 +36,7 @@ const readinessProbePrefix = ".readiness-"
 const storageIdentityFilename = ".storage-id"
 
 func NewLocalStorage(root string) *LocalStorage {
-	return &LocalStorage{root: root}
+	return &LocalStorage{root: filepath.Clean(root), syncDirectory: syncDirectory}
 }
 
 func (s *LocalStorage) Stage(
@@ -128,20 +129,54 @@ func (s *LocalStorage) Commit(stagingPath string, finalPath string) error {
 
 	stagingAbsPath := filepath.Join(s.root, filepath.FromSlash(stagingPath))
 	finalAbsPath := filepath.Join(s.root, filepath.FromSlash(finalPath))
-	if _, err := os.Stat(finalAbsPath); err == nil {
-		if removeErr := os.Remove(stagingAbsPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			return removeErr
+	if stagingAbsPath == finalAbsPath {
+		return fmt.Errorf("staging and final paths must differ")
+	}
+	info, err := os.Stat(finalAbsPath)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("final path is not a regular file: %s", finalAbsPath)
 		}
-		return nil
-	} else if !os.IsNotExist(err) {
+		if err := os.Remove(stagingAbsPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	case os.IsNotExist(err):
+		if err := os.MkdirAll(filepath.Dir(finalAbsPath), 0o755); err != nil {
+			return err
+		}
+		if err := moveStagedFile(stagingAbsPath, finalAbsPath); err != nil {
+			// Another instance may already have committed this staging file.
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if info, statErr := os.Stat(finalAbsPath); statErr != nil || !info.Mode().IsRegular() {
+				return err
+			}
+		}
+	default:
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(finalAbsPath), 0o755); err != nil {
-		return err
+	// Stage synced the file. The rename and newly created shard directories
+	// have their own directory entries, which must reach storage before the
+	// caller commits metadata. Repeat these syncs on an idempotent retry.
+	for relativeDir := filepath.Dir(filepath.FromSlash(finalPath)); ; relativeDir = filepath.Dir(relativeDir) {
+		dir := filepath.Join(s.root, relativeDir)
+		if err := s.syncDirectory(dir); err != nil {
+			return fmt.Errorf("sync published object directory %s: %w", dir, err)
+		}
+		if relativeDir == "." {
+			break
+		}
 	}
-
-	return os.Rename(stagingAbsPath, finalAbsPath)
+	sourceDir := filepath.Dir(stagingAbsPath)
+	if sourceDir != filepath.Dir(finalAbsPath) {
+		if err := s.syncDirectory(sourceDir); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("sync staging directory %s: %w", sourceDir, err)
+		}
+	}
+	return nil
 }
 
 func (s *LocalStorage) Open(relativePath string) (io.ReadCloser, error) {
@@ -240,43 +275,41 @@ func (s *LocalStorage) Identity(ctx context.Context) (string, error) {
 		if _, err := uuid.Parse(identity); err != nil {
 			return "", fmt.Errorf("storage identity is invalid: %w", err)
 		}
-		return identity, nil
+		// A concurrent initializer may have published the name just before
+		// reading it here, or lost power before syncing the root directory.
+		if err := s.syncDirectory(s.root); err != nil {
+			return "", fmt.Errorf("sync storage identity directory: %w", err)
+		}
+		return identity, ctx.Err()
 	}
 
 	identity, err := readIdentity()
-	if err == nil {
-		return identity, ctx.Err()
-	}
 	if !os.IsNotExist(err) {
-		return "", err
+		return identity, err
 	}
 
-	identity = uuid.NewString()
-	file, err := os.OpenFile(identityPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if os.IsExist(err) {
-		return readIdentity()
-	}
+	// The final name must never expose an empty or partial UUID. Publish a
+	// complete candidate without replacement, and always read the winner.
+	file, err := os.CreateTemp(s.root, ".storage-id-*")
 	if err != nil {
 		return "", err
 	}
-	removeIdentity := true
-	defer func() {
+	defer func() { _ = os.Remove(file.Name()) }()
+	if _, err := io.WriteString(file, uuid.NewString()+"\n"); err != nil {
 		_ = file.Close()
-		if removeIdentity {
-			_ = os.Remove(identityPath)
-		}
-	}()
-	if _, err := io.WriteString(file, identity+"\n"); err != nil {
 		return "", err
 	}
 	if err := file.Sync(); err != nil {
+		_ = file.Close()
 		return "", err
 	}
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	removeIdentity = false
-	return identity, ctx.Err()
+	if err := installIdentity(file.Name(), identityPath); err != nil && !os.IsExist(err) {
+		return "", fmt.Errorf("publish storage identity: %w", err)
+	}
+	return readIdentity()
 }
 
 func (s *LocalStorage) WalkManaged(ctx context.Context) ([]ManagedFileInfo, error) {
@@ -325,7 +358,7 @@ func (s *LocalStorage) WalkManaged(ctx context.Context) ([]ManagedFileInfo, erro
 
 func hasTraversal(relativePath string) bool {
 	cleaned := filepath.Clean(relativePath)
-	return filepath.IsAbs(cleaned) || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator))
+	return cleaned == "." || !filepath.IsLocal(cleaned)
 }
 
 func NewManagedPath(namespace string, extension string) string {

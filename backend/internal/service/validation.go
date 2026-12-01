@@ -28,7 +28,7 @@ func ValidateObjectKey(key string) error {
 	if strings.TrimSpace(key) == "" || len(key) > 512 {
 		return apperrors.New(http.StatusBadRequest, "invalid_object_key", "object key is required and must be at most 512 characters")
 	}
-	if strings.Contains(key, "\x00") || strings.Contains(key, "\\") {
+	if !utf8.ValidString(key) || strings.Contains(key, "\x00") || strings.Contains(key, "\\") {
 		return apperrors.New(http.StatusBadRequest, "invalid_object_key", "object key contains invalid characters")
 	}
 
@@ -70,7 +70,7 @@ func ValidateUploadRelativePath(relativePath string) error {
 }
 
 func ValidatePrefix(prefix string) error {
-	if len(prefix) > 512 || strings.Contains(prefix, "\x00") || strings.Contains(prefix, "\\") {
+	if !utf8.ValidString(prefix) || len(prefix) > 512 || strings.Contains(prefix, "\x00") || strings.Contains(prefix, "\\") {
 		return apperrors.New(http.StatusBadRequest, "invalid_prefix", "prefix is invalid")
 	}
 
@@ -119,7 +119,7 @@ func ValidateFolderName(name string) error {
 	if trimmed == "" || len(trimmed) > 255 {
 		return apperrors.New(http.StatusBadRequest, "invalid_folder_name", "folder name is required and must be at most 255 characters")
 	}
-	if strings.Contains(trimmed, "\x00") || strings.Contains(trimmed, "\\") || strings.Contains(trimmed, "/") {
+	if !utf8.ValidString(trimmed) || strings.Contains(trimmed, "\x00") || strings.Contains(trimmed, "\\") || strings.Contains(trimmed, "/") {
 		return apperrors.New(http.StatusBadRequest, "invalid_folder_name", "folder name contains invalid characters")
 	}
 	if trimmed == "." || trimmed == ".." || trimmed == folderMarkerFilename {

@@ -175,7 +175,7 @@ func parseOptionalIntQuery(raw string, provided bool) (int, error) {
 func setObjectHeaders(c *gin.Context, object *model.Object, forceDownload bool) {
 	c.Header("Content-Type", service.NormalizeContentType(object.ContentType))
 	c.Header("Content-Length", strconv.FormatInt(object.Size, 10))
-	c.Header("ETag", object.ETag)
+	c.Header("ETag", strconv.Quote(object.ETag))
 	c.Header("X-Object-Visibility", string(object.Visibility))
 	c.Header("X-Original-Filename", url.PathEscape(object.OriginalFilename))
 	dispositionType := "inline"

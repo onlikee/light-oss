@@ -19,7 +19,7 @@ func TestLocalStorageRejectsPathsOutsideRoot(t *testing.T) {
 		filepath.Join(t.TempDir(), "absolute.bin"),
 	}
 	if runtime.GOOS == "windows" {
-		invalidPaths = append(invalidPaths, `..\outside.bin`)
+		invalidPaths = append(invalidPaths, `..\outside.bin`, `C:outside.bin`)
 	}
 
 	for _, invalidPath := range invalidPaths {
@@ -285,5 +285,98 @@ func writeLocalStorageTestFile(t *testing.T, root string, relativePath string, c
 	}
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatalf("write test file: %v", err)
+	}
+}
+
+func TestConcurrentFirstStorageIdentity(t *testing.T) {
+	root := t.TempDir()
+	const count = 32
+	start := make(chan struct{})
+	type result struct {
+		id  string
+		err error
+	}
+	results := make(chan result, count)
+	for range count {
+		go func() {
+			<-start
+			id, err := NewLocalStorage(root).Identity(context.Background())
+			results <- result{id, err}
+		}()
+	}
+	close(start)
+	var winner string
+	for range count {
+		result := <-results
+		if result.err != nil || result.id == "" {
+			t.Fatalf("first startup: id=%q err=%v", result.id, result.err)
+		}
+		if winner != "" && result.id != winner {
+			t.Fatalf("startup returned two identities: %q and %q", winner, result.id)
+		}
+		winner = result.id
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != storageIdentityFilename {
+		t.Fatalf("expected only the published identity: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestStorageIdentityRecoveryPreservesPublishedSentinel(t *testing.T) {
+	store := NewLocalStorage(t.TempDir())
+	syncErr := errors.New("directory sync failed")
+	store.syncDirectory = func(string) error { return syncErr }
+	if _, err := store.Identity(context.Background()); !errors.Is(err, syncErr) {
+		t.Fatalf("expected directory sync failure, got %v", err)
+	}
+	path := filepath.Join(store.root, storageIdentityFilename)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.syncDirectory = syncDirectory
+	id, err := store.Identity(context.Background())
+	if err != nil || id == "" || id != strings.TrimSpace(string(contents)) {
+		t.Fatalf("retry changed published identity: id=%q contents=%q err=%v", id, contents, err)
+	}
+	if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Identity(context.Background()); err == nil {
+		t.Fatal("corrupt identity must fail closed")
+	}
+	contents, err = os.ReadFile(path)
+	if err != nil || string(contents) != "damaged" {
+		t.Fatalf("corrupt sentinel was changed: contents=%q err=%v", contents, err)
+	}
+}
+
+func TestCommitRetriesDirectorySyncAfterRename(t *testing.T) {
+	store := NewLocalStorage(t.TempDir())
+	const staging = "staging/ab/tmp"
+	const target = "objects/cd/ef/final"
+	if _, err := store.Stage(context.Background(), staging, strings.NewReader("data"), nil); err != nil {
+		t.Fatal(err)
+	}
+	syncErr := errors.New("simulated directory sync failure")
+	store.syncDirectory = func(string) error { return syncErr }
+	if err := store.Commit(staging, target); !errors.Is(err, syncErr) {
+		t.Fatalf("expected directory sync failure, got %v", err)
+	}
+	seen := make(map[string]bool)
+	store.syncDirectory = func(dir string) error {
+		seen[dir] = true
+		return syncDirectory(dir)
+	}
+	if err := store.Commit(staging, target); err != nil {
+		t.Fatalf("retry after rename: %v", err)
+	}
+	for _, dir := range []string{"objects/cd/ef", "objects/cd", "objects", "", "staging/ab"} {
+		if !seen[filepath.Join(store.root, dir)] {
+			t.Errorf("did not sync %q", dir)
+		}
+	}
+	if contents, err := os.ReadFile(filepath.Join(store.root, target)); err != nil || string(contents) != "data" {
+		t.Fatalf("published contents=%q err=%v", contents, err)
 	}
 }

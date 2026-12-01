@@ -29,47 +29,43 @@ func (h *apiHandler) publishSite(c *gin.Context) {
 		_ = os.RemoveAll(tempDir)
 	}()
 
-	fileParts, formValues, err := readBatchMultipartRequest(reader, tempDir)
+	form, err := readBatchMultipartRequest(reader, tempDir, h.cfg.MaxMultipartMemoryBytes,
+		"bucket", "parent_prefix", "index_document", "error_document", "enabled", "spa_fallback", "domains",
+	)
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 
-	manifest, err := parseUploadBatchManifestValue(formValues["manifest"])
+	items, err := buildUploadBatchItemsFromManifest(form.files, form.manifest)
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 
-	items, err := buildUploadBatchItemsFromManifest(fileParts, manifest)
+	domains, err := parseSitePublishDomains(form.values["domains"])
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 
-	domains, err := parseSitePublishDomains(formValues["domains"])
+	enabled, err := parseSitePublishBool(form.values["enabled"], true, "enabled")
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
-
-	enabled, err := parseSitePublishBool(formValues["enabled"], true, "enabled")
-	if err != nil {
-		response.Error(c, err)
-		return
-	}
-	spaFallback, err := parseSitePublishBool(formValues["spa_fallback"], true, "spa_fallback")
+	spaFallback, err := parseSitePublishBool(form.values["spa_fallback"], true, "spa_fallback")
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
 
 	result, err := h.sitePublishService.Publish(c.Request.Context(), service.PublishSiteUploadInput{
-		BucketName:    strings.TrimSpace(formValues["bucket"]),
-		ParentPrefix:  strings.TrimSpace(formValues["parent_prefix"]),
+		BucketName:    strings.TrimSpace(form.values["bucket"]),
+		ParentPrefix:  strings.TrimSpace(form.values["parent_prefix"]),
 		Enabled:       enabled,
-		IndexDocument: strings.TrimSpace(formValues["index_document"]),
-		ErrorDocument: strings.TrimSpace(formValues["error_document"]),
+		IndexDocument: strings.TrimSpace(form.values["index_document"]),
+		ErrorDocument: strings.TrimSpace(form.values["error_document"]),
 		SPAFallback:   spaFallback,
 		Domains:       domains,
 		Items:         items,

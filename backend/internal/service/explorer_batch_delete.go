@@ -96,7 +96,7 @@ func validateDeleteExplorerEntriesBatchItems(
 	normalized := make([]DeleteExplorerEntriesBatchItemInput, 0, len(items))
 	for _, item := range items {
 		entryType := strings.TrimSpace(item.Type)
-		entryPath := strings.TrimSpace(item.Path)
+		entryPath := item.Path
 
 		switch entryType {
 		case ExplorerBatchDeleteTypeFile:

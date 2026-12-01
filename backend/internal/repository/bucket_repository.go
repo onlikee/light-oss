@@ -76,5 +76,6 @@ func applyBucketSearchFilter(query *gorm.DB, search string) *gorm.DB {
 }
 
 func likeContainsPattern(value string) string {
-	return "%" + escapeLikeValue(value) + "%"
+	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(value)
+	return "%" + escaped + "%"
 }

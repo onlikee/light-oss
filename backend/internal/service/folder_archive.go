@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -74,7 +75,6 @@ func (s *ObjectService) writeFolderArchive(
 
 	for _, object := range objects {
 		if err := ctx.Err(); err != nil {
-			_ = zipWriter.Close()
 			return err
 		}
 
@@ -90,7 +90,6 @@ func (s *ObjectService) writeFolderArchive(
 			}
 
 			if err := writeFolderArchiveDirectory(zipWriter, directories, directoryName); err != nil {
-				_ = zipWriter.Close()
 				return apperrors.Wrap(500, "folder_archive_failed", "failed to write folder archive", err)
 			}
 			continue
@@ -104,33 +103,49 @@ func (s *ObjectService) writeFolderArchive(
 
 		entryWriter, err := zipWriter.CreateHeader(fileHeader)
 		if err != nil {
-			_ = zipWriter.Close()
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to write folder archive", err)
 		}
 
 		reader, err := s.storage.Open(object.StoragePath)
 		if err != nil {
-			_ = zipWriter.Close()
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to open folder archive object", err)
 		}
 
-		_, copyErr := io.Copy(entryWriter, reader)
+		size, copyErr := io.Copy(entryWriter, archiveObjectReader{ctx: ctx, reader: reader})
 		closeErr := reader.Close()
 		if copyErr != nil {
-			_ = zipWriter.Close()
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to stream folder archive object", copyErr)
 		}
+		if size != object.Size {
+			return apperrors.Wrap(500, "folder_archive_failed", "archive object size changed", fmt.Errorf("expected %d bytes, read %d", object.Size, size))
+		}
 		if closeErr != nil {
-			_ = zipWriter.Close()
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to close folder archive object", closeErr)
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Close writes the central directory and marks the ZIP complete. Only do
+	// this after every object has been read and verified.
 	if err := zipWriter.Close(); err != nil {
 		return apperrors.Wrap(500, "folder_archive_failed", "failed to finalize folder archive", err)
 	}
 
 	return nil
+}
+
+type archiveObjectReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r archiveObjectReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 func writeFolderArchiveDirectory(

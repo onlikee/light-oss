@@ -41,7 +41,7 @@ It is not a full S3-compatible service. The current implementation focuses on a 
 - Backend: Go 1.22+, Gin, GORM, golang-migrate
 - Frontend: React, TypeScript, Vite, TanStack Query, Axios
 - UI: Tailwind CSS, Radix / shadcn-style components
-- Database: MySQL 8.x
+- Database: MySQL 8.x (8.0.17 or later)
 - Gateway: Nginx
 
 ## Project Layout
@@ -67,7 +67,7 @@ It is not a full S3-compatible service. The current implementation focuses on a 
 - Go 1.22+
 - Node.js 20+
 - npm
-- MySQL 8.x
+- MySQL 8.x (8.0.17 or later)
 - Docker Desktop or Docker Engine, if you use Compose
 
 ### Local Development
@@ -175,6 +175,7 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 
 ## Configuration Notes
 
+- Batch uploads and directory site publishing accept up to 2,000 files per request. `APP_MAX_UPLOAD_SIZE_BYTES` limits the whole request. The retained manifest, form fields and file descriptors share a byte budget set by `APP_MAX_MULTIPART_MEMORY_BYTES` (8 MiB when unset or nonpositive). File contents are buffered on disk.
 - Root `.env` is used by Docker Compose. Compose pins the in-container listener and storage root to `:8080` and `/data/storage` so host paths cannot leak into container configuration.
 - Root `.env.personal` is preferred by local backend/frontend commands when it exists.
 - Frontend settings saved in browser `localStorage` override `VITE_DEFAULT_API_BASE_URL` and `VITE_DEFAULT_BEARER_TOKEN`.
@@ -198,7 +199,6 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 - OpenAPI document: `backend/docs/openapi.apifox.json`
 - Upload performance smoke baseline: `backend/docs/upload-performance-baseline.zh-CN.md`
 - Blob ledger, reconciliation, and migration runbook: `backend/docs/storage-lifecycle-operations.zh-CN.md`
-- Legacy schema retirement note: `backend/docs/legacy-upload-session-tables.zh-CN.md`
 - Backend code organization: `backend/docs/code-organization.zh-CN.md`
 - Main authenticated API prefix: `/api/v1`
 - Liveness: `GET /livez`; readiness: `GET /readyz`
@@ -209,7 +209,9 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 - Successful JSON responses usually use `{"request_id":"...","data":...}`.
 - Failed JSON responses usually use `{"request_id":"...","error":{"code":"...","message":"..."}}`.
 
-Upgrade note: signed object paths now use one opaque `token` query parameter. Previously issued download links using `expires` and `signature` become invalid after this release, so coordinate multi-instance rollout and reissue links. The old public `GET /healthz` alias and `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` variables have also been removed. Use `/livez`, `/readyz`, and `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`. Migration `000012_remove_legacy_schema` drops unused upload-session tables and `objects.is_deleted`; back up any historical session data before upgrading and do not run old and new backend versions together.
+Upgrade note: signed object paths now use one opaque `token` query parameter. Previously issued download links using `expires` and `signature` become invalid after this release, so coordinate multi-instance rollout and reissue links. The old public `GET /healthz` alias and `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` variables have also been removed. Use `/livez`, `/readyz`, and `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`.
+
+Database upgrades require MySQL 8.0.17 or later in the 8.x series. Fresh installs apply the consolidated v1 baseline followed by v13. Existing installations on that v1 baseline upgrade in place. V13 makes object keys case- and accent-sensitive and preserves existing key spelling. Rolling back can fail if keys now collide under the previous collation. Databases created with the original v1–v12 migration chain require a separate data migration. Keep the database and blob volume backed up together and verify the schema before switching binaries. [Migration runbook](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
 For manual API testing, set:
 

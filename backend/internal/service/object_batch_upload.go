@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maxBatchUploadItems    = 2000
+	MaxBatchUploadItems    = 2000
 	metadataWriteBatchSize = 100
 )
 
@@ -53,7 +53,7 @@ func (s *ObjectService) UploadBatch(
 	if len(input.Items) == 0 {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at least one file")
 	}
-	if len(input.Items) > maxBatchUploadItems {
+	if len(input.Items) > MaxBatchUploadItems {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at most 2000 files")
 	}
 

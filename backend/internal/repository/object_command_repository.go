@@ -2,8 +2,8 @@ package repository
 
 import (
 	"context"
-	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -42,32 +42,32 @@ func (r *ObjectRepository) HardDeleteByIDs(ctx context.Context, ids []uint64) (i
 }
 
 func (r *ObjectRepository) HardDeleteByPrefix(ctx context.Context, bucketName string, prefix string) (int64, error) {
-	result := r.db.WithContext(ctx).
-		Where("bucket_name = ?", bucketName).
-		Where(objectKeyPrefixLikeClause, likePrefixPattern(prefix)).
-		Delete(&model.Object{})
+	query := r.db.WithContext(ctx).Where("bucket_name = ?", bucketName)
+	result := applyObjectKeyPrefixFilter(query, prefix).Delete(&model.Object{})
 	return result.RowsAffected, result.Error
 }
 
-func likePrefixPattern(prefix string) string {
-	return escapeLikeValue(prefix) + "%"
-}
-
-func escapeLikeValue(value string) string {
-	replacer := strings.NewReplacer(
-		"!", "!!",
-		"%", "!%",
-		"_", "!_",
-	)
-	return replacer.Replace(value)
-}
-
+// Both MySQL and SQLite order object keys by UTF-8 byte sequence. An indexed
+// half-open range gives literal, case-sensitive prefixes on both databases.
 func applyObjectKeyPrefixFilter(query *gorm.DB, prefix string) *gorm.DB {
 	if prefix == "" {
 		return query
 	}
 
-	return query.Where(objectKeyPrefixLikeClause, likePrefixPattern(prefix))
+	query = query.Where("object_key >= ?", prefix)
+	for end := len(prefix); end > 0; {
+		last, size := utf8.DecodeLastRuneInString(prefix[:end])
+		end -= size
+		if last == utf8.MaxRune {
+			continue
+		}
+		next := last + 1
+		if next == 0xD800 {
+			next = 0xE000 // Skip the UTF-16 surrogate range.
+		}
+		return query.Where("object_key < ?", prefix[:end]+string(next))
+	}
+	return query
 }
 
 func (r *ObjectRepository) UpdateVisibility(

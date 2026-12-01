@@ -203,8 +203,8 @@ func (r *ObjectRepository) ExistsActiveWithPrefixExceptKey(ctx context.Context, 
 
 	query := r.db.WithContext(ctx).
 		Model(&model.Object{}).
-		Where("bucket_name = ?", bucketName).
-		Where(objectKeyPrefixLikeClause, likePrefixPattern(prefix))
+		Where("bucket_name = ?", bucketName)
+	query = applyObjectKeyPrefixFilter(query, prefix)
 
 	if excludedKey != "" {
 		query = query.Where("object_key <> ?", excludedKey)

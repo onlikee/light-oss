@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 func TestMapRuntimeOS(t *testing.T) {
@@ -35,13 +37,14 @@ func TestMapRuntimeOS(t *testing.T) {
 func TestDedupePartitionsByMountPoint(t *testing.T) {
 	t.Parallel()
 
-	partitions := []partitionLike{
+	partitions := []disk.PartitionStat{
+		{Mountpoint: "  ", Device: "empty"},
 		{Mountpoint: currentPath("/"), Device: "disk-a"},
 		{Mountpoint: currentPath("/"), Device: "disk-b"},
 		{Mountpoint: currentPath("/data"), Device: "disk-c"},
 	}
 
-	items := dedupePartitionLikes(partitions)
+	items := dedupePartitions(partitions)
 	if len(items) != 2 {
 		t.Fatalf("expected 2 partitions after dedupe, got %d", len(items))
 	}
@@ -139,28 +142,6 @@ func TestDirectorySizeProbeCanCountCalls(t *testing.T) {
 	if callCount != 1 {
 		t.Fatalf("expected directory size probe to count 1 call, got %d", callCount)
 	}
-}
-
-type partitionLike struct {
-	Device     string
-	Mountpoint string
-}
-
-func dedupePartitionLikes(partitions []partitionLike) []partitionLike {
-	seen := make(map[string]struct{}, len(partitions))
-	result := make([]partitionLike, 0, len(partitions))
-
-	for _, partition := range partitions {
-		key := normalizedPathForComparison(partition.Mountpoint)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-
-		seen[key] = struct{}{}
-		result = append(result, partition)
-	}
-
-	return result
 }
 
 func currentPath(path string) string {

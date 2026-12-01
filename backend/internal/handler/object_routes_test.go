@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,8 +45,9 @@ func TestUploadAndDownloadPublicObject(t *testing.T) {
 	if body := getRec.Body.String(); body != "hello world" {
 		t.Fatalf("unexpected body %q", body)
 	}
-	if got := getRec.Header().Get("ETag"); got == "" {
-		t.Fatalf("expected etag header")
+	wantETag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte("hello world")))
+	if got := getRec.Header().Get("ETag"); got != wantETag {
+		t.Fatalf("ETag = %q, want %q", got, wantETag)
 	}
 
 	headReq := httptest.NewRequest(http.MethodHead, "/api/v1/buckets/public-bucket/objects/docs/readme.txt", nil)

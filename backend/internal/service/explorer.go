@@ -1,12 +1,17 @@
 package service
 
 import (
+	"container/heap"
 	"context"
+	"database/sql"
 	"sort"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 const (
@@ -142,100 +147,117 @@ func (s *ObjectService) ListExplorerEntries(ctx context.Context, input ListExplo
 		return nil, apperrors.New(400, "invalid_cursor", "cursor is invalid")
 	}
 
-	objects, err := s.objectRepo.ListActiveByPrefixOrdered(ctx, input.BucketName, input.Prefix)
+	page := &explorerPage{
+		entries:   make([]ExplorerEntry, 0, limit+1),
+		limit:     limit + 1,
+		search:    strings.ToLower(strings.TrimSpace(input.Search)),
+		sortBy:    sortBy,
+		sortOrder: sortOrder,
+	}
+	if cursor != nil {
+		after := explorerCursorToEntry(cursor)
+		page.after = &after
+	}
+
+	// The ordering projection and the returned object metadata must describe the
+	// same versions, including when another request overwrites a selected file.
+	err = s.gormDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := s.objectRepo.WithDB(tx)
+		if cursor == nil || cursor.Type == ExplorerEntryTypeDirectory {
+			if err := repo.VisitExplorerDirectories(ctx, input.BucketName, input.Prefix, folderMarkerFilename, func(name string, empty bool) {
+				page.consider(ExplorerEntry{
+					Type:    ExplorerEntryTypeDirectory,
+					Name:    name,
+					Path:    input.Prefix + name + "/",
+					IsEmpty: empty,
+				})
+			}); err != nil {
+				return err
+			}
+		}
+		// Directories sort before every file, regardless of the sort direction.
+		if page.Len() < page.limit {
+			if err := repo.VisitExplorerFiles(ctx, input.BucketName, input.Prefix, folderMarkerFilename, func(file *model.Object) {
+				page.consider(ExplorerEntry{
+					Type:   ExplorerEntryTypeFile,
+					Name:   strings.TrimPrefix(file.ObjectKey, input.Prefix),
+					Path:   file.ObjectKey,
+					Object: file,
+				})
+			}); err != nil {
+				return err
+			}
+		}
+		sort.Sort(sort.Reverse(page))
+		return loadExplorerPageMetadata(ctx, repo, input.BucketName, page.entries[:min(limit, page.Len())])
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, apperrors.Wrap(500, "explorer_list_failed", "failed to list explorer entries", err)
 	}
 
-	directories := map[string]ExplorerEntry{}
-	files := map[string]ExplorerEntry{}
-	search := strings.ToLower(strings.TrimSpace(input.Search))
-
-	for _, object := range objects {
-		relative := strings.TrimPrefix(object.ObjectKey, input.Prefix)
-		if relative == "" {
-			continue
-		}
-
-		segments := strings.Split(relative, "/")
-		if len(segments) == 1 {
-			if isFolderMarkerKey(object.ObjectKey) {
-				continue
-			}
-
-			name := segments[0]
-			files[name] = ExplorerEntry{
-				Type:   ExplorerEntryTypeFile,
-				Path:   object.ObjectKey,
-				Name:   name,
-				Object: cloneObject(object),
-			}
-			continue
-		}
-
-		name := segments[0]
-		entry := directories[name]
-		entry.Type = ExplorerEntryTypeDirectory
-		entry.Name = name
-		entry.Path = input.Prefix + name + "/"
-		entry.IsEmpty = entry.IsEmpty || len(segments) == 0
-		if len(segments) == 2 && segments[1] == folderMarkerFilename {
-			if _, exists := directories[name]; !exists {
-				entry.IsEmpty = true
-			}
-		} else {
-			entry.IsEmpty = false
-		}
-		directories[name] = entry
-	}
-
-	entries := make([]ExplorerEntry, 0, len(directories)+len(files))
-	for _, entry := range directories {
-		if matchesExplorerSearch(entry.Name, search) {
-			entries = append(entries, entry)
-		}
-	}
-	for _, entry := range files {
-		if matchesExplorerSearch(entry.Name, search) {
-			entries = append(entries, entry)
-		}
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return compareExplorerEntries(entries[i], entries[j], sortBy, sortOrder) < 0
-	})
-
-	start := 0
-	if cursor != nil {
-		cursorEntry := explorerCursorToEntry(cursor)
-		for index, entry := range entries {
-			if compareExplorerEntries(
-				entry,
-				cursorEntry,
-				sortBy,
-				sortOrder,
-			) > 0 {
-				start = index
-				break
-			}
-			start = len(entries)
-		}
-	}
-
-	if start > len(entries) {
-		start = len(entries)
-	}
-
-	entries = entries[start:]
 	nextCursor := ""
-	if len(entries) > limit {
-		last := entries[limit-1]
-		nextCursor = encodeExplorerCursor(explorerCursorFromEntry(last, sortBy, sortOrder))
-		entries = entries[:limit]
+	if page.Len() > limit {
+		nextCursor = encodeExplorerCursor(explorerCursorFromEntry(page.entries[limit-1], sortBy, sortOrder))
+		page.entries = page.entries[:limit]
 	}
+	return &ListExplorerEntriesOutput{Items: page.entries, NextCursor: nextCursor}, nil
+}
 
-	return &ListExplorerEntriesOutput{
-		Items:      entries,
-		NextCursor: nextCursor,
-	}, nil
+func loadExplorerPageMetadata(ctx context.Context, repo *repository.ObjectRepository, bucket string, entries []ExplorerEntry) error {
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Type == ExplorerEntryTypeFile {
+			keys = append(keys, entry.Path)
+		}
+	}
+	objects, err := repo.FindActiveByKeys(ctx, bucket, keys)
+	if err != nil {
+		return err
+	}
+	byKey := make(map[string]*model.Object, len(objects))
+	for index := range objects {
+		byKey[objects[index].ObjectKey] = &objects[index]
+	}
+	for index := range entries {
+		entries[index].Object = byKey[entries[index].Path]
+	}
+	return nil
+}
+
+// A max heap retains the nearest limit+1 successors. Compare and filter in Go
+// so Unicode name folding and cursors stay identical across database engines.
+type explorerPage struct {
+	entries   []ExplorerEntry
+	limit     int
+	search    string
+	sortBy    ExplorerSortBy
+	sortOrder ExplorerSortOrder
+	after     *ExplorerEntry
+}
+
+func (p *explorerPage) Len() int { return len(p.entries) }
+func (p *explorerPage) Less(i, j int) bool {
+	return compareExplorerEntries(p.entries[i], p.entries[j], p.sortBy, p.sortOrder) > 0
+}
+func (p *explorerPage) Swap(i, j int)  { p.entries[i], p.entries[j] = p.entries[j], p.entries[i] }
+func (p *explorerPage) Push(entry any) { p.entries = append(p.entries, entry.(ExplorerEntry)) }
+func (p *explorerPage) Pop() any {
+	last := p.entries[p.Len()-1]
+	p.entries = p.entries[:p.Len()-1]
+	return last
+}
+
+func (p *explorerPage) consider(entry ExplorerEntry) {
+	if !matchesExplorerSearch(entry.Name, p.search) {
+		return
+	}
+	if p.after != nil && compareExplorerEntries(entry, *p.after, p.sortBy, p.sortOrder) <= 0 {
+		return
+	}
+	if p.Len() < p.limit {
+		heap.Push(p, entry)
+	} else if compareExplorerEntries(entry, p.entries[0], p.sortBy, p.sortOrder) < 0 {
+		p.entries[0] = entry
+		heap.Fix(p, 0)
+	}
 }
