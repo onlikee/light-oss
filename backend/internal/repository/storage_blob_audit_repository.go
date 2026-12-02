@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,170 +23,17 @@ func (r *StorageBlobRepository) ValidateAndMarkReconciled(ctx context.Context, r
 			return err
 		}
 
-		var blobs []model.StorageBlob
-		if err := tx.Order("storage_path ASC").Find(&blobs).Error; err != nil {
+		totals, err := auditStorageLedger(tx)
+		if err != nil {
 			return err
 		}
-
-		type storageReferenceCount struct {
-			StoragePath    string
-			ReferenceCount uint64
-			MinimumSize    int64
-			MaximumSize    int64
-		}
-		var references []storageReferenceCount
-		if err := tx.Raw(`
-			SELECT
-				storage_path,
-				COUNT(*) AS reference_count,
-				MIN(size) AS minimum_size,
-				MAX(size) AS maximum_size
-			FROM (
-				SELECT storage_path, size FROM objects WHERE storage_path <> ''
-				UNION ALL
-				SELECT storage_path, size FROM recycle_bin_objects WHERE storage_path <> ''
-			) AS storage_references
-			GROUP BY storage_path
-			ORDER BY storage_path ASC
-		`).Scan(&references).Error; err != nil {
-			return err
-		}
-		var cleanupJobs []model.StorageCleanupJob
-		if err := tx.Model(&model.StorageCleanupJob{}).
-			Select("blob_id", "storage_path").
-			Order("blob_id ASC").
-			Find(&cleanupJobs).Error; err != nil {
-			return err
-		}
-		cleanupByBlobID := make(map[string]model.StorageCleanupJob, len(cleanupJobs))
-		for _, job := range cleanupJobs {
-			cleanupByBlobID[job.BlobID] = job
-		}
-
-		blobsByPath := make(map[string]model.StorageBlob, len(blobs))
-		blobsByID := make(map[string]model.StorageBlob, len(blobs))
-		managedPaths := make(map[string]string, len(blobs)*2)
-		for _, blob := range blobs {
-			if blob.StoragePath == "" {
-				return fmt.Errorf("storage blob %s has an empty storage path", blob.ID)
-			}
-			if ownerID, exists := managedPaths[blob.StoragePath]; exists {
-				return fmt.Errorf("managed storage path %s belongs to blobs %s and %s", blob.StoragePath, ownerID, blob.ID)
-			}
-			managedPaths[blob.StoragePath] = blob.ID
-			blobsByPath[blob.StoragePath] = blob
-			blobsByID[blob.ID] = blob
-
-			if blob.StagingPath == nil || *blob.StagingPath == "" {
-				continue
-			}
-			if ownerID, exists := managedPaths[*blob.StagingPath]; exists {
-				return fmt.Errorf("managed storage path %s belongs to blobs %s and %s", *blob.StagingPath, ownerID, blob.ID)
-			}
-			managedPaths[*blob.StagingPath] = blob.ID
-		}
-
-		referencesByPath := make(map[string]uint64, len(references))
-		for _, reference := range references {
-			blob, exists := blobsByPath[reference.StoragePath]
-			if !exists {
-				return fmt.Errorf("storage reference path %s has no storage blob ledger entry", reference.StoragePath)
-			}
-			if blob.Status != model.StorageBlobStatusActive {
-				return fmt.Errorf("storage blob %s in status %s has %d metadata references", blob.ID, blob.Status, reference.ReferenceCount)
-			}
-			if reference.MinimumSize < 0 || reference.MaximumSize < 0 ||
-				reference.MinimumSize != reference.MaximumSize || uint64(reference.MaximumSize) != blob.Size {
-				return fmt.Errorf(
-					"storage blob %s ledger size %d does not match metadata size range %d..%d",
-					blob.ID,
-					blob.Size,
-					reference.MinimumSize,
-					reference.MaximumSize,
-				)
-			}
-			referencesByPath[reference.StoragePath] = reference.ReferenceCount
-		}
-		for _, job := range cleanupJobs {
-			blob, exists := blobsByID[job.BlobID]
-			if !exists {
-				return fmt.Errorf("cleanup job references missing storage blob %s", job.BlobID)
-			}
-			if job.StoragePath != blob.StoragePath {
-				return fmt.Errorf("cleanup job path %s does not match storage blob %s path %s", job.StoragePath, blob.ID, blob.StoragePath)
-			}
-		}
-
-		var expectedUsed uint64
-		var expectedReserved uint64
-		for _, blob := range blobs {
-			referenceCount := referencesByPath[blob.StoragePath]
-			hasStagingPath := blob.StagingPath != nil && *blob.StagingPath != ""
-			hasStagingLease := blob.StagingLeaseExpiresAt != nil
-
-			switch blob.Status {
-			case model.StorageBlobStatusActive:
-				if _, exists := cleanupByBlobID[blob.ID]; exists {
-					return fmt.Errorf("active storage blob %s has a cleanup job", blob.ID)
-				}
-				if hasStagingPath {
-					return fmt.Errorf("active storage blob %s retains staging path %s", blob.ID, *blob.StagingPath)
-				}
-				if hasStagingLease {
-					return fmt.Errorf("active storage blob %s retains a staging lease", blob.ID)
-				}
-				if referenceCount == 0 || blob.RefCount != referenceCount {
-					return fmt.Errorf("active storage blob %s reference count %d does not match metadata references %d", blob.ID, blob.RefCount, referenceCount)
-				}
-				if err := addStorageLedgerBytes(&expectedUsed, blob.Size); err != nil {
-					return err
-				}
-			case model.StorageBlobStatusStaging:
-				if !hasStagingPath || !hasStagingLease || blob.RefCount != 0 || referenceCount != 0 {
-					return fmt.Errorf("staging storage blob %s has inconsistent staging path or references", blob.ID)
-				}
-				if err := addStorageLedgerBytes(&expectedReserved, blob.Size); err != nil {
-					return err
-				}
-			case model.StorageBlobStatusPendingDelete:
-				if blob.RefCount != 0 || referenceCount != 0 {
-					return fmt.Errorf("pending-delete storage blob %s still has references", blob.ID)
-				}
-				if hasStagingLease {
-					return fmt.Errorf("pending-delete storage blob %s retains a staging lease", blob.ID)
-				}
-				if _, exists := cleanupByBlobID[blob.ID]; !exists {
-					return fmt.Errorf("pending-delete storage blob %s has no cleanup job", blob.ID)
-				}
-				if hasStagingPath {
-					if err := addStorageLedgerBytes(&expectedReserved, blob.Size); err != nil {
-						return err
-					}
-				} else if err := addStorageLedgerBytes(&expectedUsed, blob.Size); err != nil {
-					return err
-				}
-			case model.StorageBlobStatusOrphaned:
-				if _, exists := cleanupByBlobID[blob.ID]; exists {
-					return fmt.Errorf("orphaned storage blob %s has a cleanup job", blob.ID)
-				}
-				if hasStagingPath || hasStagingLease || blob.RefCount != 0 || referenceCount != 0 {
-					return fmt.Errorf("orphaned storage blob %s has a staging path or references", blob.ID)
-				}
-				if err := addStorageLedgerBytes(&expectedUsed, blob.Size); err != nil {
-					return err
-				}
-			default:
-				return fmt.Errorf("storage blob %s has unsupported status %s", blob.ID, blob.Status)
-			}
-		}
-
-		if quota.UsedBytes != expectedUsed || quota.ReservedBytes != expectedReserved {
+		if quota.UsedBytes != totals.used || quota.ReservedBytes != totals.reserved {
 			return fmt.Errorf(
 				"storage quota ledger mismatch: used_bytes=%d expected=%d reserved_bytes=%d expected=%d",
 				quota.UsedBytes,
-				expectedUsed,
+				totals.used,
 				quota.ReservedBytes,
-				expectedReserved,
+				totals.reserved,
 			)
 		}
 
@@ -196,6 +45,160 @@ func (r *StorageBlobRepository) ValidateAndMarkReconciled(ctx context.Context, r
 		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+}
+
+// Storage paths are opaque, byte-exact identifiers, including on databases
+// configured with a case-insensitive text collation. HEX produces the same
+// grouping key on both supported dialects.
+const metadataReferenceKeys = `
+	SELECT HEX(storage_path) AS path_key, size FROM objects WHERE LENGTH(storage_path) > 0
+	UNION ALL
+	SELECT HEX(storage_path) AS path_key, size FROM recycle_bin_objects WHERE LENGTH(storage_path) > 0`
+
+type ledgerTotals struct {
+	used, reserved uint64
+}
+
+func auditStorageLedger(tx *gorm.DB) (ledgerTotals, error) {
+	var totals ledgerTotals
+
+	// Catch unmatched references and overlapping staging/final names before
+	// walking the ledger. A folder marker with an empty path owns no content.
+	var pathKey string
+	var owners uint64
+	err := tx.Raw(`WITH names AS (
+		SELECT HEX(storage_path) AS path_key, 1 AS owner, 1 AS final_owner, 0 AS ref FROM storage_blobs
+		UNION ALL
+		SELECT HEX(staging_path), 1, 0, 0 FROM storage_blobs WHERE LENGTH(staging_path) > 0
+		UNION ALL
+		SELECT path_key, 0, 0, 1 FROM (`+metadataReferenceKeys+`) AS metadata_refs
+	)
+	SELECT path_key, SUM(owner) FROM names
+	GROUP BY path_key
+	HAVING SUM(owner) > 1 OR (SUM(ref) > 0 AND SUM(final_owner) = 0)
+	LIMIT 1`).Row().Scan(&pathKey, &owners)
+	if err == nil {
+		path, decodeErr := hex.DecodeString(pathKey)
+		if decodeErr != nil {
+			return totals, decodeErr
+		}
+		if owners > 1 {
+			return totals, fmt.Errorf("managed storage path %s is claimed %d times", path, owners)
+		}
+		return totals, fmt.Errorf("storage reference path %s has no storage blob ledger entry", path)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return totals, err
+	}
+
+	var jobID uint64
+	err = tx.Raw(`SELECT j.id FROM storage_cleanup_jobs j
+		LEFT JOIN storage_blobs b ON b.id = j.blob_id
+		WHERE b.id IS NULL OR HEX(j.blob_id) <> HEX(b.id)
+		   OR HEX(j.storage_path) <> HEX(b.storage_path) LIMIT 1`).Row().Scan(&jobID)
+	if err == nil {
+		return totals, fmt.Errorf("cleanup job %d does not match its storage blob", jobID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return totals, err
+	}
+
+	// SQL aggregates references once. Only one blob and its reference/cleanup
+	// summary are live in Go at a time, within the caller's single snapshot.
+	rows, err := tx.Raw(`WITH metadata_refs AS (` + metadataReferenceKeys + `),
+		ref_counts AS (
+			SELECT path_key, COUNT(*) AS n, MIN(size) AS lo, MAX(size) AS hi
+			FROM metadata_refs GROUP BY path_key
+		)
+		SELECT b.id, b.storage_path, b.staging_path, b.size, b.ref_count, b.status,
+		       b.staging_lease_expires_at IS NOT NULL, j.id IS NOT NULL,
+		       COALESCE(r.n, 0), COALESCE(r.lo, 0), COALESCE(r.hi, 0)
+		FROM storage_blobs b
+		LEFT JOIN ref_counts r ON r.path_key = HEX(b.storage_path)
+		LEFT JOIN storage_cleanup_jobs j ON j.blob_id = b.id`).Rows()
+	if err != nil {
+		return totals, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var blob model.StorageBlob
+		var hasStagingLease, hasCleanup bool
+		var referenceCount uint64
+		var lo, hi int64
+		if err := rows.Scan(&blob.ID, &blob.StoragePath, &blob.StagingPath, &blob.Size, &blob.RefCount,
+			&blob.Status, &hasStagingLease, &hasCleanup, &referenceCount, &lo, &hi); err != nil {
+			return totals, err
+		}
+		if blob.StoragePath == "" {
+			return totals, fmt.Errorf("storage blob %s has an empty storage path", blob.ID)
+		}
+		if referenceCount > 0 && (lo < 0 || lo != hi || uint64(lo) != blob.Size) {
+			return totals, fmt.Errorf("storage blob %s ledger size %d does not match metadata size range %d..%d", blob.ID, blob.Size, lo, hi)
+		}
+		if err := totals.include(blob, referenceCount, hasCleanup, hasStagingLease); err != nil {
+			return totals, err
+		}
+	}
+	return totals, rows.Err()
+}
+
+func (totals *ledgerTotals) include(blob model.StorageBlob, referenceCount uint64, hasCleanup, hasStagingLease bool) error {
+	hasStagingPath := blob.StagingPath != nil && *blob.StagingPath != ""
+	switch blob.Status {
+	case model.StorageBlobStatusActive:
+		if hasCleanup {
+			return fmt.Errorf("active storage blob %s has a cleanup job", blob.ID)
+		}
+		if hasStagingPath {
+			return fmt.Errorf("active storage blob %s retains staging path %s", blob.ID, *blob.StagingPath)
+		}
+		if hasStagingLease {
+			return fmt.Errorf("active storage blob %s retains a staging lease", blob.ID)
+		}
+		if referenceCount == 0 || blob.RefCount != referenceCount {
+			return fmt.Errorf("active storage blob %s reference count %d does not match metadata references %d", blob.ID, blob.RefCount, referenceCount)
+		}
+		if err := addStorageLedgerBytes(&totals.used, blob.Size); err != nil {
+			return err
+		}
+	case model.StorageBlobStatusStaging:
+		if !hasStagingPath || !hasStagingLease || blob.RefCount != 0 || referenceCount != 0 {
+			return fmt.Errorf("staging storage blob %s has inconsistent staging path or references", blob.ID)
+		}
+		if err := addStorageLedgerBytes(&totals.reserved, blob.Size); err != nil {
+			return err
+		}
+	case model.StorageBlobStatusPendingDelete:
+		if blob.RefCount != 0 || referenceCount != 0 {
+			return fmt.Errorf("pending-delete storage blob %s still has references", blob.ID)
+		}
+		if hasStagingLease {
+			return fmt.Errorf("pending-delete storage blob %s retains a staging lease", blob.ID)
+		}
+		if !hasCleanup {
+			return fmt.Errorf("pending-delete storage blob %s has no cleanup job", blob.ID)
+		}
+		if hasStagingPath {
+			if err := addStorageLedgerBytes(&totals.reserved, blob.Size); err != nil {
+				return err
+			}
+		} else if err := addStorageLedgerBytes(&totals.used, blob.Size); err != nil {
+			return err
+		}
+	case model.StorageBlobStatusOrphaned:
+		if hasCleanup {
+			return fmt.Errorf("orphaned storage blob %s has a cleanup job", blob.ID)
+		}
+		if hasStagingPath || hasStagingLease || blob.RefCount != 0 || referenceCount != 0 {
+			return fmt.Errorf("orphaned storage blob %s has a staging path or references", blob.ID)
+		}
+		if err := addStorageLedgerBytes(&totals.used, blob.Size); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("storage blob %s has unsupported status %s", blob.ID, blob.Status)
+	}
+	return nil
 }
 
 func (r *StorageBlobRepository) MarkReconciliationStarted(ctx context.Context) error {

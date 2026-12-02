@@ -31,7 +31,7 @@ It is not a full S3-compatible service. The current implementation focuses on a 
 - Object upload, download, metadata lookup, listing, deletion, and `public` / `private` visibility.
 - Bearer Token authentication for private APIs and private object access.
 - Signed download paths for private objects and signed single-object uploads that reuse the ordinary upload pipeline.
-- Folder tree, folder creation/deletion, directory entries, search, pagination, and ZIP folder download.
+- Folder tree, folder creation/deletion, directory entries, search, pagination, and ZIP folder download. A ZIP uses the object versions listed when it starts. If cleanup removes a selected version before it is opened, retry the download. The server returns `409 folder_archive_changed` before sending ZIP data or interrupts a transfer already in progress.
 - Batch folder upload with `multipart/form-data` and a manifest.
 - Static site hosting from `bucket + root_prefix`, with custom domains, index document, error document, and SPA fallback.
 - Health checks, upload size limits, basic rate limiting, `request_id`, and structured error responses.
@@ -211,7 +211,7 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 
 Upgrade note: signed object paths now use one opaque `token` query parameter. Previously issued download links using `expires` and `signature` become invalid after this release, so coordinate multi-instance rollout and reissue links. The old public `GET /healthz` alias and `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` variables have also been removed. Use `/livez`, `/readyz`, and `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`.
 
-Database upgrades require MySQL 8.0.17 or later in the 8.x series. Fresh installs apply the consolidated v1 baseline followed by v13. Existing installations on that v1 baseline upgrade in place. V13 makes object keys case- and accent-sensitive and preserves existing key spelling. Rolling back can fail if keys now collide under the previous collation. Databases created with the original v1–v12 migration chain require a separate data migration. Keep the database and blob volume backed up together and verify the schema before switching binaries. [Migration runbook](backend/docs/storage-lifecycle-operations.zh-CN.md)
+Database upgrades require MySQL 8.0.17 or later in the 8.x series. Fresh installs apply the consolidated v1 baseline followed by v13 and v14. Existing installations on that v1 baseline or v13 upgrade in place. V14 indexes staging paths for reconciliation. V13 makes object keys case- and accent-sensitive and preserves existing key spelling. Rolling back can fail if keys now collide under the previous collation. Databases created with the original v1–v12 migration chain require a separate data migration. Keep the database and blob volume backed up together and verify the schema before switching binaries. [Migration runbook](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
 For manual API testing, set:
 

@@ -9,15 +9,15 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"light-oss/backend/internal/model"
+	"light-oss/backend/internal/repository"
 )
 
 func TestBlobLifecycleStageAndPublishAccountsForActualSize(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	staged, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 	if err != nil {
@@ -64,7 +64,7 @@ func TestBlobLifecycleStageAndPublishAccountsForActualSize(t *testing.T) {
 func TestBlobLifecycleHeartbeatProtectsSlowActiveStagingFromCleanup(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	const stagingLease = 500 * time.Millisecond
 	lifecycle.SetStagingLease(stagingLease)
 	worker := NewStorageCleanupWorker(zap.NewNop(), store, blobRepo, stagingLease)
@@ -148,7 +148,7 @@ func TestBlobLifecycleStageFailureReleasesReservationAndFiles(t *testing.T) {
 	store := newFakeBlobStore()
 	stageErr := errors.New("stage write failed")
 	store.stageErr = stageErr
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	_, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 	if !errors.Is(err, stageErr) {
@@ -174,7 +174,7 @@ func TestBlobLifecycleCommitFailureReleasesReservationAndFiles(t *testing.T) {
 	store := newFakeBlobStore()
 	commitErr := errors.New("commit failed")
 	store.commitErr = commitErr
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	_, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 	if !errors.Is(err, commitErr) {
@@ -195,7 +195,7 @@ func TestBlobLifecycleCommitFailureReleasesReservationAndFiles(t *testing.T) {
 func TestBlobLifecyclePublishDatabaseFailureRollsBackAndAborts(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	worker := NewStorageCleanupWorker(zap.NewNop(), store, blobRepo, time.Hour)
 	lifecycle.SetCleanupRunOnce(func(ctx context.Context) error {
 		return worker.RunOnce(ctx, time.Now().UTC())
@@ -209,11 +209,16 @@ func TestBlobLifecyclePublishDatabaseFailureRollsBackAndAborts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage blob: %v", err)
 	}
-	err = lifecycle.Publish(context.Background(), []*StagedBlob{staged}, func(tx *gorm.DB) ([]string, error) {
-		return nil, tx.Create(&model.Bucket{Name: "duplicate", CreatedAt: now, UpdatedAt: now}).Error
+	err = lifecycle.Publish(context.Background(), []*StagedBlob{staged}, func(tx repository.PublishMetadata) ([]string, error) {
+		for i := 0; i < 2; i++ {
+			if _, err := tx.Objects.Create(context.Background(), &model.Object{BucketName: "duplicate", ObjectKey: "same-key"}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
 	})
 	if err == nil {
-		t.Fatal("publish should fail on duplicate bucket")
+		t.Fatal("publish should fail on duplicate object key")
 	}
 
 	if got := countStorageLifecycleRows(t, db, &model.StorageBlob{}); got != 0 {
@@ -226,8 +231,8 @@ func TestBlobLifecyclePublishDatabaseFailureRollsBackAndAborts(t *testing.T) {
 	if quota.ReservedBytes != 0 || quota.UsedBytes != 0 {
 		t.Fatalf("quota after failed publish = %+v, want zero usage", quota)
 	}
-	if got := countStorageLifecycleRows(t, db, &model.Bucket{}); got != 1 {
-		t.Fatalf("bucket rows = %d, want original row only", got)
+	if got := countStorageLifecycleRows(t, db, &model.Object{}); got != 0 {
+		t.Fatalf("object rows after rolled back metadata changes = %d, want 0", got)
 	}
 }
 
@@ -235,17 +240,17 @@ func TestBlobLifecycleConfirmPublishOutcome(t *testing.T) {
 	t.Run("rolled back", func(t *testing.T) {
 		db, blobRepo := newStorageLifecycleTestDB(t, 100)
 		store := newFakeBlobStore()
-		lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+		lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 		staged, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 		if err != nil {
 			t.Fatalf("stage blob: %v", err)
 		}
 
-		outcome, err := lifecycle.confirmPublishOutcome(context.Background(), []*StagedBlob{staged})
+		outcome, err := blobRepo.ConfirmBlobPublish(context.Background(), []repository.StorageBlobActivation{staged.activation()}, blobLedgerWriteBatchSize)
 		if err != nil {
 			t.Fatalf("confirm rolled-back outcome: %v", err)
 		}
-		if outcome != publishOutcomeRolledBack {
+		if outcome != repository.PublishRolledBack {
 			t.Fatalf("outcome = %d, want rolled back", outcome)
 		}
 		blob, err := blobRepo.FindByID(context.Background(), staged.ID)
@@ -261,9 +266,9 @@ func TestBlobLifecycleConfirmPublishOutcome(t *testing.T) {
 	})
 
 	t.Run("committed", func(t *testing.T) {
-		db, blobRepo := newStorageLifecycleTestDB(t, 100)
+		_, blobRepo := newStorageLifecycleTestDB(t, 100)
 		store := newFakeBlobStore()
-		lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+		lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 		staged, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 		if err != nil {
 			t.Fatalf("stage blob: %v", err)
@@ -272,19 +277,19 @@ func TestBlobLifecycleConfirmPublishOutcome(t *testing.T) {
 			t.Fatalf("activate blob: %v", err)
 		}
 
-		outcome, err := lifecycle.confirmPublishOutcome(context.Background(), []*StagedBlob{staged})
+		outcome, err := blobRepo.ConfirmBlobPublish(context.Background(), []repository.StorageBlobActivation{staged.activation()}, blobLedgerWriteBatchSize)
 		if err != nil {
 			t.Fatalf("confirm committed outcome: %v", err)
 		}
-		if outcome != publishOutcomeCommitted {
+		if outcome != repository.PublishCommitted {
 			t.Fatalf("outcome = %d, want committed", outcome)
 		}
 	})
 
 	t.Run("mixed", func(t *testing.T) {
-		db, blobRepo := newStorageLifecycleTestDB(t, 100)
+		_, blobRepo := newStorageLifecycleTestDB(t, 100)
 		store := newFakeBlobStore()
-		lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+		lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 		first, err := lifecycle.Stage(context.Background(), strings.NewReader("first"))
 		if err != nil {
 			t.Fatalf("stage first blob: %v", err)
@@ -297,11 +302,11 @@ func TestBlobLifecycleConfirmPublishOutcome(t *testing.T) {
 			t.Fatalf("activate first blob: %v", err)
 		}
 
-		outcome, err := lifecycle.confirmPublishOutcome(context.Background(), []*StagedBlob{first, second})
+		outcome, err := blobRepo.ConfirmBlobPublish(context.Background(), []repository.StorageBlobActivation{first.activation(), second.activation()}, blobLedgerWriteBatchSize)
 		if err == nil {
 			t.Fatal("mixed state confirmation should fail")
 		}
-		if outcome != publishOutcomeUnknown {
+		if outcome != repository.PublishUnknown {
 			t.Fatalf("outcome = %d, want unknown", outcome)
 		}
 	})
@@ -310,7 +315,7 @@ func TestBlobLifecycleConfirmPublishOutcome(t *testing.T) {
 func TestBlobLifecyclePublishUncertainOutcomePreservesPhysicalBlob(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	staged, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 	if err != nil {
 		t.Fatalf("stage blob: %v", err)
@@ -333,9 +338,9 @@ func TestBlobLifecyclePublishUncertainOutcomePreservesPhysicalBlob(t *testing.T)
 }
 
 func TestBlobLifecycleRepeatedPublishDoesNotReleaseActiveBlob(t *testing.T) {
-	db, blobRepo := newStorageLifecycleTestDB(t, 100)
+	_, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	staged, err := lifecycle.Stage(context.Background(), strings.NewReader("hello"))
 	if err != nil {
 		t.Fatalf("stage blob: %v", err)
@@ -345,7 +350,7 @@ func TestBlobLifecycleRepeatedPublishDoesNotReleaseActiveBlob(t *testing.T) {
 	}
 
 	metadataCalled := false
-	err = lifecycle.Publish(context.Background(), []*StagedBlob{staged}, func(*gorm.DB) ([]string, error) {
+	err = lifecycle.Publish(context.Background(), []*StagedBlob{staged}, func(repository.PublishMetadata) ([]string, error) {
 		metadataCalled = true
 		return []string{staged.StoragePath}, nil
 	})
@@ -375,7 +380,7 @@ func TestBlobLifecycleDeleteFailureQueuesDurableCleanup(t *testing.T) {
 	store.stageErr = stageErr
 	store.deleteErr = deleteErr
 	store.deleteFailures = 1
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	wakeCount := 0
 	lifecycle.SetCleanupWake(func() { wakeCount++ })
 
@@ -413,5 +418,94 @@ func TestBlobLifecycleDeleteFailureQueuesDurableCleanup(t *testing.T) {
 	quota = loadStorageLifecycleQuota(t, db)
 	if quota.ReservedBytes != 0 || quota.UsedBytes != 0 {
 		t.Fatalf("quota after cleanup = %+v, want zero usage", quota)
+	}
+}
+
+// Only publication and outcome confirmation are expected for these already staged blobs.
+type memoryPublishLedger struct {
+	BlobLifecycleLedger
+	bucket        *model.Bucket
+	activation    repository.StorageBlobActivation
+	ackError      error
+	confirmations int
+}
+
+func (l *memoryPublishLedger) PublishBlobs(
+	_ context.Context,
+	activations []repository.StorageBlobActivation,
+	change func(repository.PublishMetadata) ([]string, error),
+	_ int,
+) (bool, error) {
+	buckets := &memoryPublishBuckets{bucket: l.bucket}
+	released, err := change(repository.PublishMetadata{Buckets: buckets})
+	if err != nil {
+		return false, err
+	}
+	l.bucket = buckets.bucket
+	l.activation = activations[0]
+	return len(released) > 0 && l.ackError == nil, l.ackError
+}
+
+func (l *memoryPublishLedger) ConfirmBlobPublish(_ context.Context, activations []repository.StorageBlobActivation, _ int) (repository.PublishOutcome, error) {
+	l.confirmations++
+	if len(activations) != 1 || activations[0] != l.activation {
+		return repository.PublishUnknown, errors.New("unrecognized publication")
+	}
+	return repository.PublishCommitted, nil
+}
+
+type memoryPublishBuckets struct {
+	bucket *model.Bucket
+}
+
+func (b *memoryPublishBuckets) LockByName(_ context.Context, name string) (*model.Bucket, error) {
+	if b.bucket == nil || b.bucket.Name != name {
+		return nil, errors.New("missing bucket")
+	}
+	return b.bucket, nil
+}
+
+func (b *memoryPublishBuckets) DeleteByName(_ context.Context, name string) (bool, error) {
+	if b.bucket == nil || b.bucket.Name != name {
+		return false, nil
+	}
+	b.bucket = nil
+	return true, nil
+}
+
+func TestBlobPublishWithInMemoryLedger(t *testing.T) {
+	ackError := errors.New("commit acknowledgement lost")
+	for _, tc := range []struct {
+		name              string
+		ackError          error
+		wantConfirmations int
+	}{{"acknowledged", nil, 0}, {"uncertain", ackError, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			ledger := &memoryPublishLedger{bucket: &model.Bucket{Name: "archive"}, ackError: tc.ackError}
+			lifecycle := NewBlobLifecycleService(zap.NewNop(), nil, ledger, 4)
+			wakes := 0
+			lifecycle.SetCleanupWake(func() { wakes++ })
+			staged := &StagedBlob{ID: "id", Size: 4, StoragePath: "objects/blob", StagingPath: "staging/blob"}
+			calls := 0
+			err := lifecycle.Publish(ctx, []*StagedBlob{staged}, func(tx repository.PublishMetadata) ([]string, error) {
+				calls++
+				bucket, err := tx.Buckets.LockByName(ctx, "archive")
+				if err != nil {
+					return nil, err
+				}
+				deleted, err := tx.Buckets.DeleteByName(ctx, bucket.Name)
+				if err != nil || !deleted {
+					t.Fatalf("delete bucket = %v, %v", deleted, err)
+				}
+				return []string{"objects/old"}, nil
+			})
+			if !errors.Is(err, tc.ackError) || ledger.bucket != nil || calls != 1 || wakes != 1 || ledger.confirmations != tc.wantConfirmations {
+				t.Fatalf("publish err=%v bucket=%v calls=%d wakes=%d confirmations=%d", err, ledger.bucket, calls, wakes, ledger.confirmations)
+			}
+			if ledger.activation != (repository.StorageBlobActivation{ID: "id", ActualSize: 4, StoragePath: "objects/blob", StagingPath: "staging/blob"}) {
+				t.Fatalf("committed activation = %+v", ledger.activation)
+			}
+		})
 	}
 }

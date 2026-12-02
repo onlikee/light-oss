@@ -31,7 +31,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 对象上传、下载、元数据查询、列表、删除，以及 `public` / `private` 可见性。
 - Bearer Token 鉴权，用于私有 API 和私有对象访问。
 - 为 private 对象生成签名下载路径，并提供复用普通上传链路的单对象预签名上传。
-- 文件夹树、创建/删除文件夹、目录 entries、搜索、分页和文件夹 ZIP 下载。
+- 文件夹树、创建/删除文件夹、目录 entries、搜索、分页和文件夹 ZIP 下载。ZIP 使用下载开始时列出的对象版本。如果某版本在读取前被清理，服务会在发送 ZIP 数据前返回 `409 folder_archive_changed`，或中断已经开始的传输，此时可重新下载。
 - 使用 `multipart/form-data` 和 manifest 批量上传文件夹。
 - 从 `bucket + root_prefix` 发布静态站点，支持自定义域名、首页文档、错误页文档和 SPA fallback。
 - 健康检查、上传体积限制、基础限流、`request_id` 和结构化错误响应。
@@ -211,7 +211,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 
 升级提示：对象签名路径现在统一使用一个不透明的 `token` 查询参数；升级前签发的 `expires` + `signature` 下载链接会失效，多实例部署需协调升级并重新签发链接。旧的公开 `GET /healthz` 别名以及 `APP_RATE_LIMIT_RPS` / `APP_RATE_LIMIT_BURST` 变量也已移除，请改用 `/livez`、`/readyz` 和 `APP_RATE_LIMIT_MANAGEMENT_RPS` / `APP_RATE_LIMIT_MANAGEMENT_BURST`。
 
-数据库升级需要 MySQL 8.0.17 或更高的 8.x 版本。空库依次应用合并后的 v1 基线和 v13，已使用该基线的 v1 数据库可以原地升级。v13 保留已有对象键的拼写，并区分大小写和重音。新增的键在原排序规则下重名时，回滚会失败。使用历史 v1 至 v12 迁移链建库的实例需要单独迁移数据。升级前同步备份数据库与 Blob 卷，并核对数据库结构。[数据库迁移手册](backend/docs/storage-lifecycle-operations.zh-CN.md)
+数据库升级需要 MySQL 8.0.17 或更高的 8.x 版本。空库依次应用合并后的 v1 基线、v13 和 v14，已使用该基线的 v1 或 v13 数据库可以原地升级。v14 为对账时的暂存路径查询添加索引。v13 保留已有对象键的拼写，并区分大小写和重音。新增的键在原排序规则下重名时，回滚会失败。使用历史 v1 至 v12 迁移链建库的实例需要单独迁移数据。升级前同步备份数据库与 Blob 卷，并核对数据库结构。[数据库迁移手册](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
 手动测试 API 时可以先设置：
 

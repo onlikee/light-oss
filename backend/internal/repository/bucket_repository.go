@@ -29,7 +29,7 @@ func (r *BucketRepository) WithDB(db *gorm.DB) *BucketRepository {
 }
 
 func (r *BucketRepository) Create(ctx context.Context, bucket *model.Bucket) error {
-	return r.db.WithContext(ctx).Create(bucket).Error
+	return writeError(r.db, r.db.WithContext(ctx).Create(bucket).Error)
 }
 
 func (r *BucketRepository) List(ctx context.Context, search string) ([]model.Bucket, error) {

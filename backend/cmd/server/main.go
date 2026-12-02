@@ -156,7 +156,6 @@ func main() {
 
 	blobLifecycle := service.NewBlobLifecycleService(
 		logger,
-		gormDB,
 		storageDependencies.lifecycle,
 		storageBlobRepo,
 		uint64(cfg.ChunkSizeBytes),
@@ -182,11 +181,11 @@ func main() {
 		cleanupWorker.Run(workerCtx)
 	}()
 
-	bucketService := service.NewBucketService(bucketRepo, objectRepo, recycleRepo, siteRepo, blobLifecycle)
+	bucketService := service.NewBucketService(bucketRepo, blobLifecycle)
 	objectService := service.NewObjectService(gormDB, bucketRepo, objectRepo, recycleRepo, storageDependencies.reader, blobLifecycle)
 	recycleBinService := service.NewRecycleBinService(gormDB, bucketRepo, objectRepo, recycleRepo, blobLifecycle)
 	siteService := service.NewSiteService(bucketRepo, siteRepo, objectService)
-	sitePublishService := service.NewSitePublishService(gormDB, objectRepo, siteRepo, blobLifecycle, siteService)
+	sitePublishService := service.NewSitePublishService(objectRepo, blobLifecycle, siteService)
 	signService := service.NewSignService(signing.NewSigner(cfg.SigningSecret), cfg.DefaultSignedURLTTLSeconds, cfg.MaxSignedURLTTLSeconds)
 	systemStatsService := service.NewSystemStatsService(logger, storageQuotaService)
 

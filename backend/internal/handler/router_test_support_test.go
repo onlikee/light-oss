@@ -262,7 +262,7 @@ func newTestRouterWithStorageRootAndDBConfigAndRateLimitStore(
 		t.Fatalf("initialize storage quota: %v", err)
 	}
 	storageBlobRepo := repository.NewStorageBlobRepository(db)
-	blobLifecycle := service.NewBlobLifecycleService(zap.NewNop(), db, localStorage, storageBlobRepo, 1024*1024)
+	blobLifecycle := service.NewBlobLifecycleService(zap.NewNop(), localStorage, storageBlobRepo, 1024*1024)
 	cleanupWorker := service.NewStorageCleanupWorker(zap.NewNop(), localStorage, storageBlobRepo, time.Hour)
 	blobLifecycle.SetCleanupRunOnce(func(ctx context.Context) error {
 		return cleanupWorker.RunOnce(ctx, time.Now().UTC())
@@ -277,11 +277,11 @@ func newTestRouterWithStorageRootAndDBConfigAndRateLimitStore(
 		DB:                  sqlDB,
 		AuthValidator:       middleware.NewTokenValidator(cfg.BearerTokens),
 		RateLimitStore:      rateLimitStore,
-		BucketService:       service.NewBucketService(bucketRepo, objectRepo, recycleRepo, siteRepo, blobLifecycle),
+		BucketService:       service.NewBucketService(bucketRepo, blobLifecycle),
 		ObjectService:       objectService,
 		RecycleBinService:   recycleBinService,
 		SiteService:         siteService,
-		SitePublishService:  service.NewSitePublishService(db, objectRepo, siteRepo, blobLifecycle, siteService),
+		SitePublishService:  service.NewSitePublishService(objectRepo, blobLifecycle, siteService),
 		SignService:         service.NewSignService(signing.NewSigner(cfg.SigningSecret), cfg.DefaultSignedURLTTLSeconds, cfg.MaxSignedURLTTLSeconds),
 		SystemStatsService:  service.NewSystemStatsService(zap.NewNop(), storageQuotaService),
 		StorageQuotaService: storageQuotaService,

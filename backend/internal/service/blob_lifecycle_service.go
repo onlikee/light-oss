@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
@@ -89,14 +88,6 @@ type batchBlobReaderError struct {
 	err       error
 }
 
-type publishOutcome uint8
-
-const (
-	publishOutcomeUnknown publishOutcome = iota
-	publishOutcomeRolledBack
-	publishOutcomeCommitted
-)
-
 func (e *batchBlobReaderError) Error() string {
 	return fmt.Sprintf("%s batch blob reader: %v", e.operation, e.err)
 }
@@ -105,11 +96,23 @@ func (e *batchBlobReaderError) Unwrap() error {
 	return e.err
 }
 
+// BlobLifecycleLedger owns staging, atomic publication, and confirmation against one ledger.
+type BlobLifecycleLedger interface {
+	CreateStagingWithLease(context.Context, *model.StorageBlob, time.Duration) error
+	CreateStagingBatchWithLease(context.Context, []model.StorageBlob, int, time.Duration) error
+	RenewStagingLease(context.Context, []string, time.Duration, int) error
+	Reserve(context.Context, string, uint64) error
+	ReleaseStagingBatch(context.Context, []string, int) error
+	DatabaseTime(context.Context) (time.Time, error)
+	EnqueueCleanupBatch(context.Context, []model.StorageCleanupJob, int) error
+	PublishBlobs(context.Context, []repository.StorageBlobActivation, func(repository.PublishMetadata) ([]string, error), int) (bool, error)
+	ConfirmBlobPublish(context.Context, []repository.StorageBlobActivation, int) (repository.PublishOutcome, error)
+}
+
 type BlobLifecycleService struct {
 	logger           *zap.Logger
-	gormDB           *gorm.DB
 	store            BlobStore
-	blobRepo         *repository.StorageBlobRepository
+	blobRepo         BlobLifecycleLedger
 	reservationChunk uint64
 	stagingLease     time.Duration
 	wakeCleanup      func()
@@ -119,9 +122,8 @@ type BlobLifecycleService struct {
 
 func NewBlobLifecycleService(
 	logger *zap.Logger,
-	gormDB *gorm.DB,
 	store BlobStore,
-	blobRepo *repository.StorageBlobRepository,
+	blobRepo BlobLifecycleLedger,
 	reservationChunk uint64,
 ) *BlobLifecycleService {
 	if reservationChunk == 0 {
@@ -130,7 +132,6 @@ func NewBlobLifecycleService(
 
 	return &BlobLifecycleService{
 		logger:           logger,
-		gormDB:           gormDB,
 		store:            store,
 		blobRepo:         blobRepo,
 		reservationChunk: reservationChunk,

@@ -155,7 +155,7 @@ func newUploadBenchmarkFixture(b *testing.B, historySize int) *uploadBenchmarkFi
 	recycleRepo := repository.NewRecycleBinRepository(db)
 	blobRepo := repository.NewStorageBlobRepository(db)
 	localStorage := storage.NewLocalStorage(storageRoot)
-	blobLifecycle := NewBlobLifecycleService(benchmarkLogger, db, localStorage, blobRepo, 0)
+	blobLifecycle := NewBlobLifecycleService(benchmarkLogger, localStorage, blobRepo, 0)
 	objectService := NewObjectService(db, bucketRepo, objectRepo, recycleRepo, localStorage, blobLifecycle)
 
 	originalDirectorySize := directorySize

@@ -11,6 +11,7 @@ import (
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 func (s *ObjectService) CreateFolder(ctx context.Context, input CreateFolderInput) (*FolderNode, error) {
@@ -87,7 +88,7 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 				return apperrors.Wrap(500, "folder_lookup_failed", "failed to inspect folder", err)
 			}
 			if len(objects) == 0 {
-				return gorm.ErrRecordNotFound
+				return repository.ErrNotFound
 			}
 
 			deletedAt := time.Now().UTC()
@@ -101,13 +102,13 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 				return apperrors.Wrap(500, "folder_delete_failed", "failed to delete folder", err)
 			}
 			if deleted != int64(len(objects)) {
-				return gorm.ErrRecordNotFound
+				return repository.ErrNotFound
 			}
 
 			return nil
 		})
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return apperrors.New(404, "folder_not_found", "folder not found")
 			}
 			if appErr := apperrors.From(err); appErr.Code != "internal_error" {
@@ -130,7 +131,7 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 			return apperrors.Wrap(500, "folder_lookup_failed", "failed to inspect folder", err)
 		}
 		if len(objects) == 0 {
-			return gorm.ErrRecordNotFound
+			return repository.ErrNotFound
 		}
 
 		var marker *model.Object
@@ -143,7 +144,7 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 			return apperrors.New(409, "folder_not_empty", "folder is not empty")
 		}
 		if marker == nil {
-			return gorm.ErrRecordNotFound
+			return repository.ErrNotFound
 		}
 
 		deletedAt := time.Now().UTC()
@@ -157,13 +158,13 @@ func (s *ObjectService) DeleteFolder(ctx context.Context, bucketName string, fol
 			return apperrors.Wrap(500, "folder_delete_failed", "failed to delete folder", err)
 		}
 		if !deleted {
-			return gorm.ErrRecordNotFound
+			return repository.ErrNotFound
 		}
 
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return apperrors.New(404, "folder_not_found", "folder not found")
 		}
 		if appErr := apperrors.From(err); appErr.Code != "internal_error" {
@@ -202,13 +203,13 @@ func (s *ObjectService) createInternalObject(ctx context.Context, input internal
 	}
 
 	var saved *model.Object
-	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx *gorm.DB) ([]string, error) {
-		saved, err = s.objectRepo.WithDB(tx).Create(ctx, object)
+	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx repository.PublishMetadata) ([]string, error) {
+		saved, err = tx.Objects.Create(ctx, object)
 		if err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+			if errors.Is(err, repository.ErrDuplicate) {
 				return nil, apperrors.New(http.StatusConflict, "folder_exists", "folder already exists")
 			}
-			if isForeignKeyError(err) {
+			if errors.Is(err, repository.ErrForeignKey) {
 				return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 			}
 			return nil, apperrors.Wrap(500, "object_metadata_failed", "failed to save object metadata", err)

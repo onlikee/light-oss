@@ -10,6 +10,7 @@ import (
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (RecycleBinFailedItem, error) {
@@ -22,7 +23,7 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 
 		item, err := recycleRepo.Find(ctx, itemID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return apperrors.New(http.StatusNotFound, "recycle_bin_item_not_found", "recycle bin item not found")
 			}
 
@@ -80,11 +81,11 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 		}
 
 		if len(restoredObjects) > 0 {
-			if err := tx.WithContext(ctx).CreateInBatches(&restoredObjects, metadataWriteBatchSize).Error; err != nil {
-				if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+			if err := objectRepo.InsertBatch(ctx, restoredObjects, metadataWriteBatchSize); err != nil {
+				if errors.Is(err, repository.ErrDuplicate) {
 					return apperrors.New(http.StatusConflict, "object_exists", "object already exists")
 				}
-				if isForeignKeyError(err) {
+				if errors.Is(err, repository.ErrForeignKey) {
 					return apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 				}
 
@@ -108,12 +109,12 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 func (s *RecycleBinService) deleteObject(ctx context.Context, itemID uint64) (RecycleBinFailedItem, error) {
 	failedItem := RecycleBinFailedItem{ID: itemID}
 
-	err := s.blobs.Publish(ctx, nil, func(tx *gorm.DB) ([]string, error) {
-		recycleRepo := s.recycleRepo.WithDB(tx)
+	err := s.blobs.Publish(ctx, nil, func(tx repository.PublishMetadata) ([]string, error) {
+		recycleRepo := tx.RecycleBin
 
 		item, err := recycleRepo.Find(ctx, itemID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return nil, apperrors.New(http.StatusNotFound, "recycle_bin_item_not_found", "recycle bin item not found")
 			}
 

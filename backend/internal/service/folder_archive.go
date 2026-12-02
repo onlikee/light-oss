@@ -11,9 +11,9 @@ import (
 	"path"
 	"strings"
 
-	"gorm.io/gorm"
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 type FolderArchive struct {
@@ -109,7 +109,7 @@ func (s *ObjectService) writeFolderArchive(
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				current, lookupErr := s.objectRepo.FindActive(ctx, object.BucketName, object.ObjectKey)
-				if errors.Is(lookupErr, gorm.ErrRecordNotFound) || (lookupErr == nil && current.StoragePath != object.StoragePath) {
+				if errors.Is(lookupErr, repository.ErrNotFound) || (lookupErr == nil && current.StoragePath != object.StoragePath) {
 					return apperrors.New(http.StatusConflict, "folder_archive_changed", "folder changed during download; retry the archive")
 				}
 				if lookupErr != nil {

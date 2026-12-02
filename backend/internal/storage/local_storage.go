@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -24,12 +23,6 @@ type StoredFile struct {
 type LocalStorage struct {
 	root          string
 	syncDirectory func(string) error
-}
-
-type ManagedFileInfo struct {
-	RelativePath string
-	Size         int64
-	ModifiedAt   time.Time
 }
 
 const readinessProbePrefix = ".readiness-"
@@ -371,50 +364,6 @@ func (s *LocalStorage) Identity(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("publish storage identity: %w", err)
 	}
 	return readIdentity()
-}
-
-func (s *LocalStorage) WalkManaged(ctx context.Context) ([]ManagedFileInfo, error) {
-	files := make([]ManagedFileInfo, 0)
-	for _, namespace := range []string{"objects", "staging"} {
-		namespaceRoot := filepath.Join(s.root, namespace)
-		err := filepath.WalkDir(namespaceRoot, func(path string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				if os.IsNotExist(walkErr) && path == namespaceRoot {
-					return filepath.SkipDir
-				}
-				return walkErr
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			if strings.HasPrefix(entry.Name(), readinessProbePrefix) {
-				return nil
-			}
-
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			relativePath, err := filepath.Rel(s.root, path)
-			if err != nil {
-				return err
-			}
-			files = append(files, ManagedFileInfo{
-				RelativePath: filepath.ToSlash(relativePath),
-				Size:         info.Size(),
-				ModifiedAt:   info.ModTime(),
-			})
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return files, nil
 }
 
 func hasTraversal(relativePath string) bool {

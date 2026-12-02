@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
@@ -109,7 +108,7 @@ func (s *ObjectService) ensureBucketExists(ctx context.Context, bucketName strin
 func (s *ObjectService) findActiveObject(ctx context.Context, bucketName string, objectKey string) (*model.Object, error) {
 	object, err := s.objectRepo.FindActive(ctx, bucketName, objectKey)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, nil
 		}
 

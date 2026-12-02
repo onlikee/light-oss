@@ -24,7 +24,9 @@ handler -> service -> repository -> MySQL
 - `recycle_bin_service.go`、`recycle_bin_actions.go`、`recycle_bin_grouping.go`：分别负责批量用例编排、单项恢复/永久删除和逻辑目录分组。
 - `blob_lifecycle_service.go`、`blob_batch_lifecycle.go`、`blob_publish_lifecycle.go`、`blob_abort_lifecycle.go`：分别负责单 Blob staging、批量 staging、元数据发布和失败补偿。
 
-service 负责业务事务边界。文件 I/O 在事务外完成；事务内只发布元数据、更新 Blob 台账和创建持久化清理任务。
+一次发布把新 Blob 激活、业务元数据写入和旧引用释放放进同一事务。业务回调只使用传入的 `PublishMetadata` 仓储视图。提交结果不明确时，持久化层在新事务中检查台账；回调不重放。物理文件的暂存、传输和清理各有独立的生命周期。
+
+对象读取返回相同版本的元数据和已打开的句柄。首次打开遇到路径消失时，在读事务内重新选取当前版本并打开，再释放事务。调用方负责关闭成功返回的句柄。ZIP 按列举时选中的物理版本读取；已回收的成员会使下载失败，客户端可以重试。
 
 ## Repository
 
@@ -35,7 +37,11 @@ service 负责业务事务边界。文件 I/O 在事务外完成；事务内只�
 - `storage_blob_reconciliation_repository.go`、`storage_blob_audit_repository.go`：恢复状态迁移与全量台账一致性校验。
 - `storage_cleanup_job_repository.go`：清理任务的入队、租约、失败重试和完成。
 
-repository 只表达持久化操作，不返回 HTTP 错误。需要多个仓储原子协作的用例由 service 开启事务，并通过 `WithDB` 把同一事务传入各仓储。
+对象存在冲突、外键约束和记录缺失通过稳定的仓储错误向上传递，调用方用 `errors.Is` 判断。`blob_publish.go` 负责发布事务和提交结果确认。目录、回收站等其他多仓储事务仍在服务层编排。
+
+## 扩展存储与对账
+
+新存储实现按不透明键报告内容的存在状态和字节数，通过 `VisitManaged` 分页枚举键和大小。访问错误需与缺失区分，列举遇到取消或回调失败应立即停止。对账先核对活动对象，再登记孤儿，最后在同一数据库快照中核对引用、清理任务和配额。数据库聚合会随数据规模消耗资源；应用按页消费库存，不保留全库清单。
 
 ## 测试文件
 

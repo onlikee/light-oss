@@ -36,7 +36,7 @@ import (
 
 const (
 	mysqlTestDSNEnvironment = "MYSQL_TEST_DSN"
-	latestMigrationVersion  = 13
+	latestMigrationVersion  = 14
 )
 
 func TestMySQLMigrationsUpDownUp(t *testing.T) {
@@ -918,7 +918,7 @@ func newSharedFilesystemServiceGraph(t *testing.T, db *gorm.DB, root string) *sh
 	objectRepo := repository.NewObjectRepository(db)
 	recycleRepo := repository.NewRecycleBinRepository(db)
 	blobRepo := repository.NewStorageBlobRepository(db)
-	lifecycle := service.NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 1024)
+	lifecycle := service.NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 1024)
 
 	return &sharedFilesystemServiceGraph{
 		db:        db,

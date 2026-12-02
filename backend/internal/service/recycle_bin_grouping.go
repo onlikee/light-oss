@@ -211,7 +211,7 @@ func recycleBinAncestorDirectoryPaths(itemPath string, includeSelf bool) []strin
 
 func loadRecycleBinActionItems(
 	ctx context.Context,
-	recycleRepo *repository.RecycleBinRepository,
+	recycleRepo repository.PublishRecycleBin,
 	item model.RecycleBinObject,
 ) ([]model.RecycleBinObject, error) {
 	if recycleBinObjectType(item) != RecycleBinItemTypeDirectory {
