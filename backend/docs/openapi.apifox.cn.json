@@ -1808,7 +1808,7 @@
         "tags": ["文件夹"],
         "operationId": "downloadFolderArchive",
         "summary": "将文件夹下载为 ZIP 压缩包",
-        "description": "为指定的非根目录文件夹路径流式返回 ZIP 压缩包。压缩包会保留当前文件夹名称作为顶层目录，包含所有嵌套文件，保留通过文件夹标记对象创建的空子文件夹，并排除内部 .light-oss-folder 标记文件。",
+        "description": "为指定的非根目录文件夹路径流式返回 ZIP 压缩包。压缩包会保留当前文件夹名称作为顶层目录，包含所有嵌套文件，保留通过文件夹标记对象创建的空子文件夹，并排除内部 .light-oss-folder 标记文件。 ZIP 使用下载开始时列出的对象版本。如果所选版本在读取前被清理，已经开始的传输会被中断。重新下载即可选择当前版本。",
         "security": [
           {
             "bearerAuth": []
@@ -1874,6 +1874,21 @@
           },
           "404": {
             "description": "找不到文件夹。错误代码： folder_not_found。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "409": {
+            "description": "发送 ZIP 数据前，所选对象版本已被清理。请重新下载。错误码为 folder_archive_changed。",
             "content": {
               "application/json": {
                 "schema": {

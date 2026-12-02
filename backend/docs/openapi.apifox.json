@@ -1808,7 +1808,7 @@
         "tags": ["Folders"],
         "operationId": "downloadFolderArchive",
         "summary": "Download a folder as a ZIP archive",
-        "description": "Streams a ZIP archive for the requested non-root folder path. The archive keeps the current folder name as the top-level directory, includes nested files, preserves empty subfolders created by the folder marker object, and excludes the internal .light-oss-folder marker file.",
+        "description": "Streams a ZIP archive for the requested non-root folder path. The archive keeps the current folder name as the top-level directory, includes nested files, preserves empty subfolders created by the folder marker object, and excludes the internal .light-oss-folder marker file. The ZIP uses the object versions listed when the download starts. If cleanup removes a selected version, a transfer already in progress is interrupted. Retry the download to select current versions.",
         "security": [
           {
             "bearerAuth": []
@@ -1874,6 +1874,21 @@
           },
           "404": {
             "description": "Bucket or folder not found. Error codes: bucket_not_found, folder_not_found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "409": {
+            "description": "A selected object version was retired before ZIP data was sent. Retry the download. Error code: folder_archive_changed.",
             "content": {
               "application/json": {
                 "schema": {

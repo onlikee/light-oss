@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,4 +50,15 @@ func windowsMovePath(path string) (*uint16, error) {
 }
 
 // Windows provides write-through moves instead of POSIX directory fsync.
-func syncDirectory(string) error { return nil }
+// Check reachability here as well, so an unavailable root cannot be mistaken
+// for a successful cleanup of a missing object.
+func syncDirectory(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("not a directory: %s", path)
+	}
+	return nil
+}

@@ -293,10 +293,11 @@ func newRuntimeStorageDependencies(cfg config.Config) (runtimeStorageDependencie
 	var store configuredFilesystemStore
 	switch cfg.StorageMode {
 	case config.StorageModeLocal:
-		if err := os.MkdirAll(cfg.StorageRoot, 0o755); err != nil {
+		localStore := storage.NewLocalStorage(cfg.StorageRoot)
+		if err := localStore.EnsureRoot(); err != nil {
 			return runtimeStorageDependencies{}, fmt.Errorf("create local storage root: %w", err)
 		}
-		store = storage.NewLocalStorage(cfg.StorageRoot)
+		store = localStore
 	case config.StorageModeSharedFilesystem:
 		sharedStore, err := storage.NewSharedFilesystemStorage(cfg.StorageRoot)
 		if err != nil {

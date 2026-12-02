@@ -20,6 +20,20 @@ func (r *ObjectRepository) FindActive(ctx context.Context, bucketName string, ob
 	return &object, nil
 }
 
+// FindActiveForRead holds the selected version against concurrent writes until
+// the caller's transaction ends. Use it when opening an immutable blob handle.
+func (r *ObjectRepository) FindActiveForRead(ctx context.Context, bucketName, objectKey string) (*model.Object, error) {
+	db := r.db.WithContext(ctx)
+	if db.Dialector.Name() == "sqlite" {
+		// SQLite ignores FOR SHARE. Reserve the writer slot before reading the
+		// snapshot, including in WAL mode. No rows or triggers are touched.
+		if err := db.Exec("UPDATE objects SET id = id WHERE 0").Error; err != nil {
+			return nil, err
+		}
+	}
+	return r.WithDB(db.Clauses(clause.Locking{Strength: "SHARE"})).FindActive(ctx, bucketName, objectKey)
+}
+
 func (r *ObjectRepository) FindActiveForUpdate(ctx context.Context, bucketName string, objectKey string) (*model.Object, error) {
 	var object model.Object
 	err := r.db.WithContext(ctx).

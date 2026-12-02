@@ -3,12 +3,15 @@ package service
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"path"
 	"strings"
 
+	"gorm.io/gorm"
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 )
@@ -37,17 +40,13 @@ func (s *ObjectService) OpenFolderArchive(
 		return nil, err
 	}
 
-	exists, err := s.objectRepo.ExistsActiveWithPrefix(ctx, bucketName, folderPath)
-	if err != nil {
-		return nil, apperrors.Wrap(500, "folder_lookup_failed", "failed to look up folder", err)
-	}
-	if !exists {
-		return nil, apperrors.New(http.StatusNotFound, "folder_not_found", "folder not found")
-	}
-
 	objects, err := s.objectRepo.ListActiveByPrefixOrdered(ctx, bucketName, folderPath)
 	if err != nil {
 		return nil, apperrors.Wrap(500, "folder_archive_failed", "failed to prepare folder archive", err)
+	}
+
+	if len(objects) == 0 {
+		return nil, apperrors.New(http.StatusNotFound, "folder_not_found", "folder not found")
 	}
 
 	rootName := folderArchiveRootName(folderPath)
@@ -108,6 +107,15 @@ func (s *ObjectService) writeFolderArchive(
 
 		reader, err := s.storage.Open(object.StoragePath)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				current, lookupErr := s.objectRepo.FindActive(ctx, object.BucketName, object.ObjectKey)
+				if errors.Is(lookupErr, gorm.ErrRecordNotFound) || (lookupErr == nil && current.StoragePath != object.StoragePath) {
+					return apperrors.New(http.StatusConflict, "folder_archive_changed", "folder changed during download; retry the archive")
+				}
+				if lookupErr != nil {
+					return apperrors.Wrap(500, "folder_archive_failed", "failed to check folder archive object", lookupErr)
+				}
+			}
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to open folder archive object", err)
 		}
 

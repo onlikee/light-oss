@@ -39,6 +39,55 @@ func NewLocalStorage(root string) *LocalStorage {
 	return &LocalStorage{root: filepath.Clean(root), syncDirectory: syncDirectory}
 }
 
+// EnsureRoot provisions the configured local storage root before it can be
+// bound to the database. Shared filesystem mounts are provisioned externally.
+func (s *LocalStorage) EnsureRoot() error {
+	root, err := filepath.Abs(s.root)
+	if err != nil {
+		return err
+	}
+	return s.ensureRootDirectory(root)
+}
+
+func (s *LocalStorage) ensureRootDirectory(dir string) error {
+	parent := filepath.Dir(dir)
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return fmt.Errorf("storage root component is not a directory: %s", dir)
+		}
+	case os.IsNotExist(err) && dir != parent:
+		// Persist each newly created component before creating descendants.
+		// If interrupted here, a later run syncs the visible component's
+		// parent even when it no longer needs to mkdir that component.
+		if err := s.ensureRootDirectory(parent); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			if !os.IsExist(err) {
+				return err
+			}
+			// Another initializer created this component concurrently.
+			info, err := os.Stat(dir)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("storage root component is not a directory: %s", dir)
+			}
+		}
+	default:
+		return err
+	}
+	if dir != parent {
+		if err := s.syncDirectory(parent); err != nil {
+			return fmt.Errorf("sync storage root parent %s: %w", parent, err)
+		}
+	}
+	return nil
+}
+
 func (s *LocalStorage) Stage(
 	ctx context.Context,
 	stagingPath string,
@@ -170,11 +219,8 @@ func (s *LocalStorage) Commit(stagingPath string, finalPath string) error {
 			break
 		}
 	}
-	sourceDir := filepath.Dir(stagingAbsPath)
-	if sourceDir != filepath.Dir(finalAbsPath) {
-		if err := s.syncDirectory(sourceDir); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("sync staging directory %s: %w", sourceDir, err)
-		}
+	if filepath.Dir(stagingAbsPath) != filepath.Dir(finalAbsPath) {
+		return s.syncAfterRemoval(stagingPath)
 	}
 	return nil
 }
@@ -196,8 +242,23 @@ func (s *LocalStorage) Delete(relativePath string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	return s.syncAfterRemoval(relativePath)
+}
 
-	return nil
+// Even ENOENT can follow an unlink that was visible but not yet durable.
+// Persist the remaining directory chain so a removed/replaced shard cannot
+// reappear after the cleanup worker has released the ledger and quota.
+func (s *LocalStorage) syncAfterRemoval(relativePath string) error {
+	for dir := filepath.Dir(filepath.FromSlash(relativePath)); ; dir = filepath.Dir(dir) {
+		path := filepath.Join(s.root, dir)
+		err := s.syncDirectory(path)
+		if err != nil && (dir == "." || !os.IsNotExist(err)) {
+			return fmt.Errorf("sync directory after removal %s: %w", path, err)
+		}
+		if dir == "." {
+			return nil
+		}
+	}
 }
 
 func (s *LocalStorage) Stat(relativePath string) (os.FileInfo, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"time"
 
@@ -150,9 +151,28 @@ func (s *ObjectService) Open(ctx context.Context, bucketName string, objectKey s
 		return nil, nil, err
 	}
 
-	reader, err := s.storage.Open(object.StoragePath)
-	if err != nil {
-		return nil, nil, apperrors.Wrap(http.StatusInternalServerError, "object_open_failed", "failed to open object content", err)
+	reader, openErr := s.storage.Open(object.StoragePath)
+	if errors.Is(openErr, fs.ErrNotExist) {
+		// An overwrite can replace the row and retire the first blob between
+		// lookup and open. Hold the current row only until its handle is open.
+		err = s.objectRepo.Transaction(ctx, func(repo *repository.ObjectRepository) error {
+			current, err := repo.FindActiveForRead(ctx, bucketName, objectKey)
+			if err != nil {
+				return err
+			}
+			object = current
+			reader, openErr = s.storage.Open(current.StoragePath)
+			return nil
+		})
+		if err != nil {
+			if reader != nil {
+				_ = reader.Close()
+			}
+			return nil, nil, objectLookupError(err)
+		}
+	}
+	if openErr != nil {
+		return nil, nil, apperrors.Wrap(http.StatusInternalServerError, "object_open_failed", "failed to open object content", openErr)
 	}
 
 	return object, reader, nil
@@ -168,14 +188,17 @@ func (s *ObjectService) GetMetadata(ctx context.Context, bucketName string, obje
 
 	object, err := s.objectRepo.FindActive(ctx, bucketName, objectKey)
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
-		}
-
-		return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
+		return nil, objectLookupError(err)
 	}
 
 	return object, nil
+}
+
+func objectLookupError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
+	}
+	return apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
 }
 
 func (s *ObjectService) List(ctx context.Context, input ListObjectsInput) (*ListObjectsOutput, error) {
