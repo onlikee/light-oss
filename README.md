@@ -214,6 +214,8 @@ Upgrade note: signed object paths now use one opaque `token` query parameter. Pr
 
 Database upgrades require MySQL 8.0.17 or later in the 8.x series. Fresh installs apply the consolidated v1 baseline followed by v13 and v14. Existing installations on that v1 baseline or v13 upgrade in place. V14 indexes staging paths for reconciliation. V13 makes object keys case- and accent-sensitive and preserves existing key spelling. Rolling back can fail if keys now collide under the previous collation. Databases created with the original v1–v12 migration chain require a separate data migration. Keep the database and blob volume backed up together and verify the schema before switching binaries. [Migration runbook](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
+On a consolidated v1 database, server startup checks existing static-site bindings under the old collation before v13 and restores uniquely identifiable root, index and error-document spellings. Ambiguous bindings stop the upgrade before v13. If the database is already at v13 or v14, run `go run ./cmd/server -repair-site-paths=check` from `backend/` and review the plan before using `-repair-site-paths=apply`. The same check is available before a v1 upgrade. Direct SQL migration tools skip the server preflight. [Migration runbook](backend/docs/storage-lifecycle-operations.zh-CN.md)
+
 For manual API testing, set:
 
 ```bash

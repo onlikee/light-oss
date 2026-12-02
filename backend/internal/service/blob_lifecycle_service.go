@@ -32,6 +32,8 @@ type BlobStore interface {
 
 // BlobReader opens an immutable published version. An open handle must remain
 // readable after the storage key is retired, until its owner closes the handle.
+// Close must be safe concurrently with Read so cancellation can interrupt
+// pending reads on backends that support interruption.
 type BlobReader interface {
 	Open(string) (io.ReadCloser, error)
 }

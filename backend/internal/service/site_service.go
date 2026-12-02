@@ -219,11 +219,11 @@ func (s *SiteService) buildSiteInput(ctx context.Context, input SiteInput) (*mod
 	if err != nil {
 		return nil, nil, err
 	}
-	indexDocument, err := NormalizeSiteDocument(input.IndexDocument, defaultSiteIndexDocument, false)
+	indexDocument, err := normalizeSiteDocument(rootPrefix, input.IndexDocument, defaultSiteIndexDocument, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	errorDocument, err := NormalizeSiteDocument(input.ErrorDocument, "", true)
+	errorDocument, err := normalizeSiteDocument(rootPrefix, input.ErrorDocument, "", true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,17 +294,16 @@ func siteObjectKey(rootPrefix string, value string) string {
 	return rootPrefix + value
 }
 
-func normalizeWebsiteRequestPath(raw string) (string, bool, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "/" {
+func normalizeWebsiteRequestPath(requestPath string) (string, bool, error) {
+	if requestPath == "" || requestPath == "/" {
 		return "", true, nil
 	}
-	if strings.Contains(trimmed, "\x00") || strings.Contains(trimmed, "\\") {
+	if strings.Contains(requestPath, "\x00") || strings.Contains(requestPath, "\\") {
 		return "", false, errors.New("invalid path")
 	}
 
-	directoryHint := strings.HasSuffix(trimmed, "/")
-	segments := strings.Split(strings.Trim(trimmed, "/"), "/")
+	directoryHint := strings.HasSuffix(requestPath, "/")
+	segments := strings.Split(strings.Trim(requestPath, "/"), "/")
 	cleaned := make([]string, 0, len(segments))
 	for _, segment := range segments {
 		if segment == "" {

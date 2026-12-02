@@ -38,6 +38,7 @@ import (
 func main() {
 	reconcileOnly := flag.Bool("reconcile-storage-only", false, "reconcile managed storage and exit without starting the HTTP server")
 	orphanCleanupID := flag.String("enqueue-orphan-cleanup-id", "", "enqueue one confirmed orphan blob ID for cleanup and exit")
+	sitePaths := flag.String("repair-site-paths", "", "check or apply legacy static-site path spellings and exit")
 	flag.Parse()
 
 	cfg, err := config.Load()
@@ -60,9 +61,15 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
-	storageDependencies, err := newRuntimeStorageDependencies(cfg)
-	if err != nil {
-		logger.Fatal("configure blob store", zap.Error(err))
+	if *sitePaths != "" && (*sitePaths != "check" && *sitePaths != "apply" || *reconcileOnly || *orphanCleanupID != "") {
+		logger.Fatal("use -repair-site-paths=check or =apply as a standalone command")
+	}
+	var storageDependencies runtimeStorageDependencies
+	if *sitePaths == "" {
+		storageDependencies, err = newRuntimeStorageDependencies(cfg)
+		if err != nil {
+			logger.Fatal("configure blob store", zap.Error(err))
+		}
 	}
 
 	sqlDB, err := openSQLDB(cfg)
@@ -77,8 +84,11 @@ func main() {
 		logger.Fatal("wait for database", zap.Error(err))
 	}
 
-	if err := runMigrations(sqlDB); err != nil {
+	if err := runMigrations(sqlDB, *sitePaths); err != nil {
 		logger.Fatal("run migrations", zap.Error(err))
+	}
+	if *sitePaths != "" {
+		return
 	}
 
 	gormDB, err := openGormDB(sqlDB)
@@ -432,7 +442,7 @@ type migrationRunner interface {
 	Up() error
 }
 
-func runMigrations(db *sql.DB) (resultErr error) {
+func runMigrations(db *sql.DB, sitePathAction string) (resultErr error) {
 	absPath, err := filepath.Abs("migrations")
 	if err != nil {
 		return err
@@ -444,6 +454,16 @@ func runMigrations(db *sql.DB) (resultErr error) {
 		return err
 	}
 
+	if sitePathAction != "" {
+		// The migration driver creates schema_migrations when it opens an
+		// empty database. A maintenance check must leave such a database alone.
+		var initialized bool
+		err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables
+			WHERE table_schema = DATABASE() AND table_name = 'schema_migrations')`).Scan(&initialized)
+		if err != nil || !initialized {
+			return errors.Join(errors.New("site path repair requires an initialized database"), err, conn.Close())
+		}
+	}
 	driver, err := migratemysql.WithConnection(ctx, conn, &migratemysql.Config{
 		// The MySQL driver uses GET_LOCK/RELEASE_LOCK when NoLock is false.
 		NoLock: false,
@@ -452,8 +472,11 @@ func runMigrations(db *sql.DB) (resultErr error) {
 		return errors.Join(err, conn.Close())
 	}
 
-	if err := checkMigrationLineage(ctx, conn); err != nil {
+	if err := prepareSitePathUpgrade(ctx, conn, driver, sitePathAction); err != nil {
 		return errors.Join(err, driver.Close())
+	}
+	if sitePathAction != "" {
+		return driver.Close()
 	}
 
 	migrator, err := migrate.NewWithDatabaseInstance(migrationSourceURL(absPath), "mysql", driver)

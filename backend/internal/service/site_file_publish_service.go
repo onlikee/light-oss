@@ -36,12 +36,12 @@ func (s *SitePublishService) PublishFile(
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_request", "file is required")
 	}
 
-	parentPrefix, err := normalizePublishParentPrefix(input.ParentPrefix)
+	parentPrefix, err := normalizeSitePrefix(input.ParentPrefix)
 	if err != nil {
 		return nil, err
 	}
 
-	fileName, err := normalizePublishFileName(input.Filename)
+	fileName, err := normalizePublishFileName(parentPrefix, input.Filename)
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +128,13 @@ func (s *SitePublishService) PublishFile(
 	return createdSite, nil
 }
 
-func normalizePublishFileName(value string) (string, error) {
-	normalized := strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
-	baseName := strings.TrimSpace(path.Base(normalized))
+func normalizePublishFileName(parentPrefix, value string) (string, error) {
+	normalized := strings.ReplaceAll(value, "\\", "/")
+	baseName := path.Base(normalized)
 	if baseName == "" || baseName == "." || baseName == "/" {
 		return "", apperrors.New(http.StatusBadRequest, "invalid_request", "file name is invalid")
 	}
-	if err := ValidateUserObjectKey(baseName); err != nil {
+	if err := ValidateUserObjectKey(parentPrefix + baseName); err != nil {
 		return "", apperrors.New(http.StatusBadRequest, "invalid_request", "file name is invalid")
 	}
 

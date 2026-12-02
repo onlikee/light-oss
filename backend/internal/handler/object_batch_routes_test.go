@@ -3,9 +3,57 @@ package handler_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
+
+func TestBatchOverwritePreservesExactPrefixAndRelativePath(t *testing.T) {
+	router := newTestRouter(t, 8*1024)
+	createBucket(t, router, "batch-keys")
+	const objects = "/api/v1/buckets/batch-keys/objects/"
+	const prefix = " docs/"
+	const relative = " item.txt \u00a0"
+	const target = prefix + relative
+	before := map[string]string{
+		target:              "before",
+		"docs/" + relative:  "unspaced prefix",
+		prefix + "item.txt": "unspaced filename",
+		"docs/item.txt":     "unspaced prefix and filename",
+	}
+	objectURL := func(key string) string { return objects + (&url.URL{Path: key}).EscapedPath() }
+	for key, value := range before {
+		uploadObject(t, router, objectURL(key), value, "private")
+	}
+
+	req := newMultipartBatchUploadRequest(t, objects+"batch", map[string]string{
+		"prefix": prefix,
+		"manifest": mustMarshalJSON(t, []map[string]string{
+			{"file_field": "part", "relative_path": relative},
+		}),
+	}, map[string]multipartUploadFile{"part": {Filename: "item.txt", Content: "after"}})
+	req.Header.Set("X-Allow-Overwrite", "true")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	var body apiEnvelope[uploadBatchResponse]
+	decodeJSON(t, rec.Body.Bytes(), &body)
+	if len(body.Data.Items) != 1 || body.Data.Items[0].ObjectKey != target {
+		t.Fatalf("wrong object in response: %+v", body.Data.Items)
+	}
+	before[target] = "after"
+	for key, want := range before {
+		req := httptest.NewRequest(http.MethodGet, objectURL(key), nil)
+		req.Header.Set("Authorization", "Bearer dev-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Errorf("GET %q = %d %q, want 200 %q", key, rec.Code, rec.Body.String(), want)
+		}
+	}
+}
 
 func TestUploadObjectBatchRejectsInvalidFinalObjectKeyFromPrefix(t *testing.T) {
 	router, storageRoot := newTestRouterWithStorageRoot(t, 8*1024)

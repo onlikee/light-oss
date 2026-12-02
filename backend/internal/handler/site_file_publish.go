@@ -42,9 +42,9 @@ func (h *apiHandler) publishSiteFile(c *gin.Context) {
 
 	site, err := h.sitePublishService.PublishFile(c.Request.Context(), service.PublishSiteFileInput{
 		BucketName:    strings.TrimSpace(c.PostForm("bucket")),
-		ParentPrefix:  strings.TrimSpace(c.PostForm("parent_prefix")),
+		ParentPrefix:  c.PostForm("parent_prefix"),
 		Enabled:       enabled,
-		ErrorDocument: strings.TrimSpace(c.PostForm("error_document")),
+		ErrorDocument: c.PostForm("error_document"),
 		SPAFallback:   spaFallback,
 		Domains:       domains,
 		Filename:      fileHeader.Filename,

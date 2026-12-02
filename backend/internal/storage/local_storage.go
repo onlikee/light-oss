@@ -39,6 +39,14 @@ func (s *LocalStorage) EnsureRoot() error {
 	if err != nil {
 		return err
 	}
+	// Startup publishes the identity only after provisioning has persisted
+	// the root. A restart can therefore use a previously initialized root
+	// without read access to its parent.
+	identityPath := filepath.Join(root, storageIdentityFilename)
+	if info, err := os.Lstat(identityPath); err == nil && info.Mode().IsRegular() {
+		_, err := readStorageIdentity(identityPath)
+		return err
+	}
 	return s.ensureRootDirectory(root)
 }
 
@@ -74,7 +82,7 @@ func (s *LocalStorage) ensureRootDirectory(dir string) error {
 		return err
 	}
 	if dir != parent {
-		if err := s.syncDirectory(parent); err != nil {
+		if err := s.syncRootParent(dir, parent); err != nil {
 			return fmt.Errorf("sync storage root parent %s: %w", parent, err)
 		}
 	}
@@ -314,6 +322,18 @@ func (s *LocalStorage) CheckReady(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func readStorageIdentity(path string) (string, error) {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	identity := strings.TrimSpace(string(contents))
+	if _, err := uuid.Parse(identity); err != nil {
+		return "", fmt.Errorf("storage identity is invalid: %w", err)
+	}
+	return identity, nil
+}
+
 func (s *LocalStorage) Identity(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -321,13 +341,9 @@ func (s *LocalStorage) Identity(ctx context.Context) (string, error) {
 
 	identityPath := filepath.Join(s.root, storageIdentityFilename)
 	readIdentity := func() (string, error) {
-		contents, err := os.ReadFile(identityPath)
+		identity, err := readStorageIdentity(identityPath)
 		if err != nil {
 			return "", err
-		}
-		identity := strings.TrimSpace(string(contents))
-		if _, err := uuid.Parse(identity); err != nil {
-			return "", fmt.Errorf("storage identity is invalid: %w", err)
 		}
 		// A concurrent initializer may have published the name just before
 		// reading it here, or lost power before syncing the root directory.

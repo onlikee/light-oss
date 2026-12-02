@@ -2532,7 +2532,7 @@
             }
           },
           "413": {
-            "description": "请求正文超过配置的上传大小。错误代码： payload_too_large。",
+            "description": "请求体超过 APP_MAX_UPLOAD_SIZE_BYTES，或保留的 multipart 元数据超过 APP_MAX_MULTIPART_MEMORY_BYTES。元数据预算包括清单、已识别的表单字段值、文件字段名、文件名和内容类型。两种情况都返回 payload_too_large。",
             "content": {
               "application/json": {
                 "schema": {
@@ -3990,7 +3990,7 @@
             }
           },
           "413": {
-            "description": "请求体超过配置的上传大小限制。错误代码：payload_too_large。",
+            "description": "请求体超过 APP_MAX_UPLOAD_SIZE_BYTES，或保留的 multipart 元数据超过 APP_MAX_MULTIPART_MEMORY_BYTES。元数据预算包括清单、已识别的表单字段值、文件字段名、文件名和内容类型。两种情况都返回 payload_too_large。",
             "content": {
               "application/json": {
                 "schema": {
