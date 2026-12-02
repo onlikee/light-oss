@@ -31,7 +31,7 @@ It is not a full S3-compatible service. The current implementation focuses on a 
 - Object upload, download, metadata lookup, listing, deletion, and `public` / `private` visibility.
 - Bearer Token authentication for private APIs and private object access.
 - Signed download paths for private objects and signed single-object uploads that reuse the ordinary upload pipeline.
-- Folder tree, folder creation/deletion, directory entries, search, pagination, and ZIP folder download. A ZIP uses the object versions listed when it starts. If cleanup removes a selected version before it is opened, retry the download. The server returns `409 folder_archive_changed` before sending ZIP data or interrupts a transfer already in progress.
+- Folder tree, folder creation/deletion, directory entries, search, pagination, and ZIP folder download. Before sending a ZIP, the server opens the versions selected by a single folder query. If cleanup wins that race, the request returns `409 folder_archive_changed` and can be retried. Once the transfer starts, concurrent overwrites and permanent deletions preserve the selected contents.
 - Batch folder upload with `multipart/form-data` and a manifest.
 - Static site hosting from `bucket + root_prefix`, with custom domains, index document, error document, and SPA fallback.
 - Health checks, upload size limits, basic rate limiting, `request_id`, and structured error responses.
@@ -175,6 +175,7 @@ Custom site domains must point to the gateway through DNS or hosts. The gateway 
 
 ## Configuration Notes
 
+- `APP_MAX_ARCHIVE_ENTRIES` limits one ZIP to 256 manifest entries by default, including folder markers. Larger folders return `413 folder_archive_too_large`; select a subfolder or increase the limit. `APP_MAX_ARCHIVE_OPEN_FILES` sets capacity shared by all ZIP requests in a backend process (default 512). Each selected entry reserves one slot. If preparation or transfer capacity is busy the server returns `503 folder_archive_busy`; retry later. Set the process budget at least as high as the entry limit and leave room under the OS file descriptor limit for sockets, database connections and other files.
 - Batch uploads and directory site publishing accept up to 2,000 files per request. `APP_MAX_UPLOAD_SIZE_BYTES` limits the whole request. The retained manifest, form fields and file descriptors share a byte budget set by `APP_MAX_MULTIPART_MEMORY_BYTES` (8 MiB when unset or nonpositive). File contents are buffered on disk.
 - Root `.env` is used by Docker Compose. Compose pins the in-container listener and storage root to `:8080` and `/data/storage` so host paths cannot leak into container configuration.
 - Root `.env.personal` is preferred by local backend/frontend commands when it exists.

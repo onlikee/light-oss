@@ -125,7 +125,7 @@ func TestObjectKeyPrefixMatchesGoStringPrefix(t *testing.T) {
 				want = append(want, key)
 			}
 		}
-		objects, err := repo.ListActiveByPrefixOrdered(context.Background(), "bucket", prefix)
+		objects, err := repo.ListArchiveEntries(context.Background(), "bucket", prefix, len(keys))
 		if err != nil {
 			t.Fatalf("list prefix %q: %v", prefix, err)
 		}

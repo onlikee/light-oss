@@ -182,7 +182,10 @@ func main() {
 	}()
 
 	bucketService := service.NewBucketService(bucketRepo, blobLifecycle)
-	objectService := service.NewObjectService(gormDB, bucketRepo, objectRepo, recycleRepo, storageDependencies.reader, blobLifecycle)
+	objectService := service.NewObjectServiceWithArchiveLimits(
+		gormDB, bucketRepo, objectRepo, recycleRepo, storageDependencies.reader, blobLifecycle,
+		cfg.Archive,
+	)
 	recycleBinService := service.NewRecycleBinService(gormDB, bucketRepo, objectRepo, recycleRepo, blobLifecycle)
 	siteService := service.NewSiteService(bucketRepo, siteRepo, objectService)
 	sitePublishService := service.NewSitePublishService(objectRepo, blobLifecycle, siteService)

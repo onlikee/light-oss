@@ -119,8 +119,9 @@ func (h *apiHandler) downloadFolderArchive(c *gin.Context) {
 		return
 	}
 
+	defer archive.Close()
 	setFolderArchiveHeaders(c, archive.Filename)
-	if err := archive.StreamTo(c.Writer); err != nil {
+	if err := archive.StreamTo(archiveResponseWriter{c.Writer}); err != nil {
 		if !c.Writer.Written() {
 			c.Header("Content-Type", "")
 			c.Header("Content-Disposition", "")

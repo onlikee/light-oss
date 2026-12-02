@@ -300,6 +300,29 @@ func TestLoadReadsAndValidatesStorageMode(t *testing.T) {
 	}
 }
 
+func TestLoadArchiveLimits(t *testing.T) {
+	resetConfigEnv(t)
+	prepareBackendWorkspace(t, nil)
+	cfg, err := Load()
+	if err != nil || cfg.Archive.MaxEntries != 256 || cfg.Archive.MaxOpenFiles != 512 {
+		t.Fatalf("default archive limits = %d, %d, error = %v", cfg.Archive.MaxEntries, cfg.Archive.MaxOpenFiles, err)
+	}
+	t.Setenv("APP_MAX_ARCHIVE_ENTRIES", "32")
+	t.Setenv("APP_MAX_ARCHIVE_OPEN_FILES", "64")
+	cfg, err = Load()
+	if err != nil || cfg.Archive.MaxEntries != 32 || cfg.Archive.MaxOpenFiles != 64 {
+		t.Fatalf("configured archive limits = %d, %d, error = %v", cfg.Archive.MaxEntries, cfg.Archive.MaxOpenFiles, err)
+	}
+	t.Setenv("APP_MAX_ARCHIVE_OPEN_FILES", "31")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "APP_MAX_ARCHIVE_OPEN_FILES") {
+		t.Fatalf("expected insufficient archive capacity error, got %v", err)
+	}
+	t.Setenv("APP_MAX_ARCHIVE_ENTRIES", "0")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "APP_MAX_ARCHIVE_ENTRIES") {
+		t.Fatalf("expected zero archive size limit error, got %v", err)
+	}
+}
+
 func TestLoadRejectsInvalidDatabasePoolSettings(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -433,6 +456,8 @@ func resetConfigEnv(t *testing.T) {
 		"APP_STORAGE_MODE",
 		"APP_STORAGE_ROOT",
 		"APP_STORAGE_STAGING_TTL_SECONDS",
+		"APP_MAX_ARCHIVE_ENTRIES",
+		"APP_MAX_ARCHIVE_OPEN_FILES",
 		"APP_MAX_UPLOAD_SIZE_BYTES",
 		"APP_MAX_MULTIPART_MEMORY_BYTES",
 		"APP_CHUNK_SIZE_BYTES",

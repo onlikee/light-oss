@@ -7,8 +7,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,6 +92,13 @@ func TestFolderArchiveKeepsSelectedVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// On Unix the pinned handle keeps the original inode readable even after
+	// the cleanup worker has removed its last directory entry.
+	if runtime.GOOS != "windows" {
+		if err := objects.storage.(*storage.LocalStorage).Delete(original.StoragePath); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var completed bytes.Buffer
 	if err := archive.StreamTo(&completed); err != nil {
 		t.Fatal(err)
@@ -110,17 +117,10 @@ func TestFolderArchiveKeepsSelectedVersions(t *testing.T) {
 		t.Fatalf("selected object = %q err=%v", content, err)
 	}
 
-	if err := objects.storage.(*storage.LocalStorage).Delete(original.StoragePath); err != nil {
-		t.Fatal(err)
+	if err := archive.StreamTo(io.Discard); !errors.Is(err, fs.ErrClosed) {
+		t.Fatalf("reuse of consumed archive = %v", err)
 	}
-	var interrupted bytes.Buffer
-	appErr := apperrors.From(archive.StreamTo(&interrupted))
-	if appErr == nil || appErr.Status != http.StatusConflict || appErr.Code != "folder_archive_changed" {
-		t.Fatalf("expected stale archive, got %v", appErr)
-	}
-	if _, err := zip.NewReader(bytes.NewReader(interrupted.Bytes()), int64(interrupted.Len())); err == nil {
-		t.Fatal("stale snapshot was finalized")
-	}
+
 }
 
 func TestObjectOpenPinsSQLiteWALVersionUntilHandleAcquired(t *testing.T) {

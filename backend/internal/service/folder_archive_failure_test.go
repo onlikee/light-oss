@@ -8,6 +8,7 @@ import (
 	"io"
 	"testing"
 
+	"light-oss/backend/internal/config"
 	"light-oss/backend/internal/model"
 )
 
@@ -41,9 +42,11 @@ func TestFolderArchiveRejectsIncompleteObjects(t *testing.T) {
 				}
 				return copy(p, "x"), tc.err
 			}
-			s := &ObjectService{storage: blob}
+			budget := newArchiveBudget(config.DefaultArchiveLimits())
+			budget.reserve(1)
+			archive := &FolderArchive{ctx: ctx, folderPath: "docs/", readers: []io.ReadCloser{blob}, objects: []model.Object{{ObjectKey: "docs/file.txt", Size: 2}}, budget: budget}
 			var out bytes.Buffer
-			err := s.writeFolderArchive(ctx, &out, "docs", "docs/", []model.Object{{ObjectKey: "docs/file.txt", Size: 2}})
+			err := archive.StreamTo(&out)
 			if err == nil || (tc.err != io.EOF && !errors.Is(err, tc.err)) {
 				t.Fatalf("unexpected stream result: %v", err)
 			}

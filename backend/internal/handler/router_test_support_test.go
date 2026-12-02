@@ -224,6 +224,7 @@ func newTestRouterWithStorageRootAndDBConfigAndRateLimitStore(
 
 	root := t.TempDir()
 	cfg := config.Config{
+		Archive:                    config.DefaultArchiveLimits(),
 		AppEnv:                     "development",
 		AppAddr:                    ":0",
 		StorageRoot:                filepath.ToSlash(root),
@@ -268,7 +269,8 @@ func newTestRouterWithStorageRootAndDBConfigAndRateLimitStore(
 		return cleanupWorker.RunOnce(ctx, time.Now().UTC())
 	})
 	storageQuotaService := service.NewStorageQuotaService(root, storageQuotaRepo)
-	objectService := service.NewObjectService(db, bucketRepo, objectRepo, recycleRepo, localStorage, blobLifecycle)
+	objectService := service.NewObjectServiceWithArchiveLimits(db, bucketRepo, objectRepo, recycleRepo, localStorage, blobLifecycle,
+		cfg.Archive)
 	recycleBinService := service.NewRecycleBinService(db, bucketRepo, objectRepo, recycleRepo, blobLifecycle)
 	siteService := service.NewSiteService(bucketRepo, siteRepo, objectService)
 	return handler.NewRouter(handler.Dependencies{

@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"light-oss/backend/internal/config"
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
@@ -43,12 +44,13 @@ type ListObjectsOutput struct {
 }
 
 type ObjectService struct {
-	gormDB      *gorm.DB
-	bucketRepo  *repository.BucketRepository
-	objectRepo  *repository.ObjectRepository
-	recycleRepo *repository.RecycleBinRepository
-	storage     BlobReader
-	blobs       *BlobLifecycleService
+	gormDB        *gorm.DB
+	bucketRepo    *repository.BucketRepository
+	objectRepo    *repository.ObjectRepository
+	recycleRepo   *repository.RecycleBinRepository
+	storage       BlobReader
+	blobs         *BlobLifecycleService
+	archiveBudget *archiveBudget
 }
 
 func NewObjectService(
@@ -59,13 +61,26 @@ func NewObjectService(
 	blobStore BlobReader,
 	blobLifecycle *BlobLifecycleService,
 ) *ObjectService {
+	return NewObjectServiceWithArchiveLimits(gormDB, bucketRepo, objectRepo, recycleRepo, blobStore, blobLifecycle, config.DefaultArchiveLimits())
+}
+
+func NewObjectServiceWithArchiveLimits(
+	gormDB *gorm.DB,
+	bucketRepo *repository.BucketRepository,
+	objectRepo *repository.ObjectRepository,
+	recycleRepo *repository.RecycleBinRepository,
+	blobStore BlobReader,
+	blobLifecycle *BlobLifecycleService,
+	limits config.ArchiveLimits,
+) *ObjectService {
 	return &ObjectService{
-		gormDB:      gormDB,
-		bucketRepo:  bucketRepo,
-		objectRepo:  objectRepo,
-		recycleRepo: recycleRepo,
-		storage:     blobStore,
-		blobs:       blobLifecycle,
+		gormDB:        gormDB,
+		bucketRepo:    bucketRepo,
+		objectRepo:    objectRepo,
+		recycleRepo:   recycleRepo,
+		storage:       blobStore,
+		blobs:         blobLifecycle,
+		archiveBudget: newArchiveBudget(limits),
 	}
 }
 

@@ -30,6 +30,8 @@ type BlobStore interface {
 	Delete(string) error
 }
 
+// BlobReader opens an immutable published version. An open handle must remain
+// readable after the storage key is retired, until its owner closes the handle.
 type BlobReader interface {
 	Open(string) (io.ReadCloser, error)
 }

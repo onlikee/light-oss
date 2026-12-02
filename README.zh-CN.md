@@ -31,7 +31,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 - 对象上传、下载、元数据查询、列表、删除，以及 `public` / `private` 可见性。
 - Bearer Token 鉴权，用于私有 API 和私有对象访问。
 - 为 private 对象生成签名下载路径，并提供复用普通上传链路的单对象预签名上传。
-- 文件夹树、创建/删除文件夹、目录 entries、搜索、分页和文件夹 ZIP 下载。ZIP 使用下载开始时列出的对象版本。如果某版本在读取前被清理，服务会在发送 ZIP 数据前返回 `409 folder_archive_changed`，或中断已经开始的传输，此时可重新下载。
+- 文件夹树、创建/删除文件夹、目录 entries、搜索、分页和文件夹 ZIP 下载。服务通过一次查询选定目录成员，在发送 ZIP 前打开所选文件版本。如果此时旧版本已被清理，请求返回 `409 folder_archive_changed`，可以重新下载。传输开始后，并发覆盖和永久删除都不会改变本次归档的内容。
 - 使用 `multipart/form-data` 和 manifest 批量上传文件夹。
 - 从 `bucket + root_prefix` 发布静态站点，支持自定义域名、首页文档、错误页文档和 SPA fallback。
 - 健康检查、上传体积限制、基础限流、`request_id` 和结构化错误响应。
@@ -175,6 +175,7 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 
 ## 配置说明
 
+- `APP_MAX_ARCHIVE_ENTRIES` 控制单个 ZIP 的清单上限，默认 256 项，包含文件夹标记。超限返回 `413 folder_archive_too_large`，可以下载子目录或提高配置。每个后端进程通过 `APP_MAX_ARCHIVE_OPEN_FILES` 为并发 ZIP 分配容量，默认 512，每个入选条目预留一份。准备或传输容量繁忙时返回 `503 folder_archive_busy`，可稍后重试。进程预算至少等于单包上限；调高时应在操作系统文件描述符上限内为套接字、数据库连接和其他文件留出空间。
 - 批量上传和目录站点发布每次最多接受 2,000 个文件。整个请求受 `APP_MAX_UPLOAD_SIZE_BYTES` 限制。保留的清单、表单字段和文件描述信息共用 `APP_MAX_MULTIPART_MEMORY_BYTES` 字节的预算（未配置或非正值时为 8 MiB），文件内容写入临时目录。
 - 根目录 `.env` 用于 Docker Compose；容器内监听地址和存储根目录由 Compose 固定为 `:8080` 与 `/data/storage`，避免误用主机路径。
 - 本地后端/前端命令会优先读取根目录 `.env.personal`。

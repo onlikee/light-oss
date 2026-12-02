@@ -25,7 +25,7 @@ func TestFolderArchiveStorageFailure(t *testing.T) {
 			const objectsURL = "/api/v1/buckets/archive-bucket/objects/"
 			if tc.afterFirstFile {
 				// Incompressible content forces a real HTTP write before the
-				// second object is opened.
+				// second pinned object is read.
 				data := make([]byte, 128*1024)
 				if _, err := rand.Read(data); err != nil {
 					t.Fatal(err)
@@ -37,11 +37,24 @@ func TestFolderArchiveStorageFailure(t *testing.T) {
 			if err := db.First(&obj, "object_key = ?", "docs/b.txt").Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(filepath.Join(root, filepath.FromSlash(obj.StoragePath))); err != nil {
-				t.Fatal(err)
+			physicalPath := filepath.Join(root, filepath.FromSlash(obj.StoragePath))
+			if !tc.afterFirstFile {
+				if err := os.Remove(physicalPath); err != nil {
+					t.Fatal(err)
+				}
 			}
-
-			server := httptest.NewServer(router)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.afterFirstFile {
+					// Simulate damage to the underlying storage after admission.
+					// A normal overwrite uses a distinct immutable inode.
+					w = &archiveFirstWrite{ResponseWriter: w, before: func() {
+						if err := os.Truncate(physicalPath, 1); err != nil {
+							t.Error(err)
+						}
+					}}
+				}
+				router.ServeHTTP(w, r)
+			}))
 			defer server.Close()
 			req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/buckets/archive-bucket/folders/archive?path=docs/", nil)
 			if err != nil {
@@ -72,4 +85,17 @@ func TestFolderArchiveStorageFailure(t *testing.T) {
 			assertAPIErrorCode(t, data, "folder_archive_failed")
 		})
 	}
+}
+
+type archiveFirstWrite struct {
+	http.ResponseWriter
+	before func()
+}
+
+func (w *archiveFirstWrite) Write(data []byte) (int, error) {
+	if w.before != nil {
+		w.before()
+		w.before = nil
+	}
+	return w.ResponseWriter.Write(data)
 }
