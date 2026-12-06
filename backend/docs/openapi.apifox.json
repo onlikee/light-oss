@@ -2532,7 +2532,7 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the configured upload size. Error code: payload_too_large.",
+            "description": "The request body exceeds APP_MAX_UPLOAD_SIZE_BYTES, or the retained multipart metadata exceeds APP_MAX_MULTIPART_MEMORY_BYTES. The metadata budget covers the manifest, recognized form-field values, file field names, filenames and content types. Both limits return payload_too_large.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3990,7 +3990,7 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the configured upload size. Error code: payload_too_large.",
+            "description": "The request body exceeds APP_MAX_UPLOAD_SIZE_BYTES, or the retained multipart metadata exceeds APP_MAX_MULTIPART_MEMORY_BYTES. The metadata budget covers the manifest, recognized form-field values, file field names, filenames and content types. Both limits return payload_too_large.",
             "content": {
               "application/json": {
                 "schema": {

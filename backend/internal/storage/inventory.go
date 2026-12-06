@@ -38,7 +38,7 @@ func (s *LocalStorage) Inspect(ctx context.Context, key string) (size int64, exi
 
 // VisitManaged streams regular payloads in pages of at most pageSize. The
 // visitor consumes each page synchronously; its backing array may then be reused.
-func (s *LocalStorage) VisitManaged(ctx context.Context, pageSize int, visit func([]ManagedObject) error) error {
+func (s *LocalStorage) VisitManaged(ctx context.Context, pageSize int, visit func([]ManagedObject) error) (resultErr error) {
 	if pageSize <= 0 {
 		return fmt.Errorf("managed inventory page size must be positive")
 	}
@@ -53,22 +53,32 @@ func (s *LocalStorage) VisitManaged(ctx context.Context, pageSize int, visit fun
 		}
 		return nil
 	}
+	var pending inventoryWorklist
+	defer func() {
+		if err := pending.close(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	for _, namespace := range []string{"objects", "staging"} {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		info, err := os.Lstat(filepath.Join(s.root, namespace))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("managed namespace %q is not a directory", namespace)
-		}
-		if err := s.visitDirectory(ctx, namespace, appendObject); err != nil {
-			return err
+		key := namespace
+		for key != "" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dir, err := openInventoryDirectory(s.root, key)
+			if key == namespace && errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if err := visitInventoryDirectory(ctx, dir, key, &pending, appendObject); err != nil {
+				return err
+			}
+			key, err = pending.pop()
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -80,22 +90,18 @@ func (s *LocalStorage) VisitManaged(ctx context.Context, pageSize int, visit fun
 	return nil
 }
 
-func (s *LocalStorage) visitDirectory(ctx context.Context, key string, visit func(ManagedObject) error) error {
-	dir, err := os.Open(filepath.Join(s.root, filepath.FromSlash(key)))
-	if err != nil {
-		return err
-	}
+func visitInventoryDirectory(ctx context.Context, dir *os.File, key string, pending *inventoryWorklist, visit func(ManagedObject) error) error {
 	defer dir.Close()
 	for {
 		// ReadDir(n) keeps a wide directory bounded as well as the output page.
-		entries, readErr := dir.ReadDir(128)
+		entries, readErr := dir.ReadDir(inventoryDirectoryBatch)
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			child := key + "/" + entry.Name()
 			if entry.IsDir() {
-				if err := s.visitDirectory(ctx, child, visit); err != nil {
+				if err := pending.push(child); err != nil {
 					return err
 				}
 				continue
@@ -103,14 +109,11 @@ func (s *LocalStorage) visitDirectory(ctx context.Context, key string, visit fun
 			if strings.HasPrefix(entry.Name(), readinessProbePrefix) {
 				continue
 			}
-			info, err := entry.Info()
+			size, err := inventoryFileSize(dir, entry)
 			if err != nil {
 				return err
 			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("managed entry %q is not a regular file", child)
-			}
-			if err := visit(ManagedObject{Key: child, Size: info.Size()}); err != nil {
+			if err := visit(ManagedObject{Key: child, Size: size}); err != nil {
 				return err
 			}
 		}

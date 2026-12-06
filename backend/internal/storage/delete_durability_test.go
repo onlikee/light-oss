@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -83,5 +84,32 @@ func TestLocalRootCreationIsDurableAcrossRetries(t *testing.T) {
 				t.Fatalf("storage root is unavailable: %v", err)
 			}
 		})
+	}
+}
+
+func TestInitializedLocalRootUsesValidatedIdentityOnRestart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	store := NewLocalStorage(root)
+	if err := store.EnsureRoot(); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := store.Identity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := NewLocalStorage(root)
+	restarted.FailDirectorySyncForTest(filepath.Dir(root), errors.New("parent opened after initialization"))
+	if err := restarted.EnsureRoot(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restarted.Identity(context.Background()); err != nil || got != identity {
+		t.Fatalf("identity after restart = %q, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, storageIdentityFilename), []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.EnsureRoot(); err == nil {
+		t.Fatal("accepted an invalid storage identity")
 	}
 }

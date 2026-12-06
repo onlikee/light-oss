@@ -189,6 +189,9 @@ func (h *apiHandler) serveSiteContent(c *gin.Context, site *model.Site, requestP
 
 	setObjectHeaders(c, content.Object, false)
 	c.Status(content.StatusCode)
+	// Domain-hosted sites run in Gin's NoRoute chain. Commit the selected
+	// headers even for HEAD or empty content so its default 404 cannot replace them.
+	c.Writer.WriteHeaderNow()
 	if headOnly {
 		return
 	}

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
+	"path"
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
@@ -42,7 +42,7 @@ func (s *SitePublishService) PublishObject(
 		return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
 	}
 
-	rootPrefix, indexDocument := siteLocationFromObjectKey(input.ObjectKey)
+	rootPrefix, indexDocument := path.Split(input.ObjectKey)
 	site, domains, err := s.siteService.buildSiteInput(ctx, SiteInput{
 		BucketName:    input.BucketName,
 		RootPrefix:    rootPrefix,
@@ -92,14 +92,4 @@ func (s *SitePublishService) PublishObject(
 	}
 
 	return createdSite, nil
-}
-
-func siteLocationFromObjectKey(objectKey string) (string, string) {
-	normalized := strings.TrimSpace(strings.ReplaceAll(objectKey, "\\", "/"))
-	lastSlashIndex := strings.LastIndex(normalized, "/")
-	if lastSlashIndex < 0 {
-		return "", normalized
-	}
-
-	return normalized[:lastSlashIndex+1], normalized[lastSlashIndex+1:]
 }

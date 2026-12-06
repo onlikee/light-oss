@@ -20,8 +20,8 @@ import (
 )
 
 // FolderArchive owns immutable handles acquired before any HTTP success
-// response. StreamTo consumes the archive once. Close abandons it without
-// streaming; both paths release all remaining handles and admission capacity.
+// response. StreamTo consumes the archive once. Close may also be called
+// during StreamTo to interrupt a read and close the remaining handles.
 type FolderArchive struct {
 	Filename   string
 	ctx        context.Context
@@ -31,20 +31,33 @@ type FolderArchive struct {
 	budget     *archiveBudget
 	mu         sync.Mutex
 	stopCancel func() bool
+	stopStream context.CancelCauseFunc
+	pinning    bool
 	closed     bool
 }
 
 func (a *FolderArchive) StreamTo(w io.Writer) (err error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
+	if a.closed || a.stopStream != nil {
+		a.mu.Unlock()
 		if err := a.ctx.Err(); err != nil {
 			return err
 		}
 		return fs.ErrClosed
 	}
-	defer func() { err = errors.Join(err, a.closeLocked()) }()
-	return a.writeTo(w)
+	ctx, stop := context.WithCancelCause(a.ctx)
+	a.stopStream = stop
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.stopStream = nil
+		stop(nil)
+		err = errors.Join(err, a.closeLocked())
+	}()
+	// Never hold the ownership mutex across storage reads or network writes.
+	return a.writeTo(ctx, w)
 }
 
 func (a *FolderArchive) Close() error {
@@ -54,23 +67,37 @@ func (a *FolderArchive) Close() error {
 }
 
 func (a *FolderArchive) closeLocked() error {
-	if a.closed {
-		return nil
-	}
-	a.closed = true
-	if a.stopCancel != nil {
-		a.stopCancel()
-	}
-	var closeErr error
-	for _, reader := range a.readers {
-		if reader != nil {
-			closeErr = errors.Join(closeErr, reader.Close())
+	var err error
+	if !a.closed {
+		a.closed = true
+		if a.stopCancel != nil {
+			a.stopCancel()
+		}
+		if a.stopStream != nil {
+			a.stopStream(fs.ErrClosed)
+		}
+		// Close later members first, even if closing the current read is slow.
+		for i := len(a.readers) - 1; i >= 0; i-- {
+			err = errors.Join(err, a.closeReaderLocked(i))
 		}
 	}
-	a.budget.release(len(a.objects))
-	a.objects = nil
-	a.readers = nil
-	return closeErr
+	// Keep capacity for a live manifest, even after closing its pins. A
+	// storage Open or destination Write can still be unwinding.
+	if !a.pinning && a.stopStream == nil && a.objects != nil {
+		a.budget.release(len(a.objects))
+		a.objects = nil
+		a.readers = nil
+	}
+	return err
+}
+
+func (a *FolderArchive) closeReaderLocked(i int) error {
+	reader := a.readers[i]
+	if reader == nil {
+		return nil
+	}
+	a.readers[i] = nil
+	return reader.Close()
 }
 
 func (s *ObjectService) OpenFolderArchive(
@@ -114,11 +141,18 @@ func (s *ObjectService) OpenFolderArchive(
 		objects:    objects,
 		readers:    make([]io.ReadCloser, len(objects)),
 		budget:     budget,
+		pinning:    true,
 	}
+	archive.mu.Lock()
+	archive.stopCancel = context.AfterFunc(ctx, func() { _ = archive.Close() })
+	archive.mu.Unlock()
 	admitted := false
 	defer func() {
-		if !admitted {
-			_ = archive.Close()
+		archive.mu.Lock()
+		defer archive.mu.Unlock()
+		archive.pinning = false
+		if !admitted || archive.closed {
+			_ = archive.closeLocked()
 		}
 	}()
 	for index, object := range objects {
@@ -135,16 +169,17 @@ func (s *ObjectService) OpenFolderArchive(
 		if err != nil {
 			return nil, err
 		}
+		archive.mu.Lock()
+		if archive.closed {
+			archive.mu.Unlock()
+			return nil, errors.Join(ctx.Err(), reader.Close())
+		}
 		archive.readers[index] = reader
+		archive.mu.Unlock()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The caller owns Close, and request cancellation also retires an
-	// admitted snapshot if the HTTP handler has not started streaming yet.
-	archive.mu.Lock()
-	archive.stopCancel = context.AfterFunc(ctx, func() { _ = archive.Close() })
-	archive.mu.Unlock()
 	admitted = true
 	return archive, nil
 }
@@ -173,8 +208,8 @@ func (s *ObjectService) openArchiveEntry(ctx context.Context, object model.Objec
 	return nil, apperrors.Wrap(500, "folder_archive_failed", "failed to open folder archive object", err)
 }
 
-func (a *FolderArchive) writeTo(w io.Writer) error {
-	ctx, folderPath := a.ctx, a.folderPath
+func (a *FolderArchive) writeTo(ctx context.Context, w io.Writer) error {
+	folderPath := a.folderPath
 	rootName := folderArchiveRootName(folderPath)
 	zipWriter := zip.NewWriter(w)
 	directories := map[string]struct{}{}
@@ -184,7 +219,7 @@ func (a *FolderArchive) writeTo(w io.Writer) error {
 	}
 
 	for index, object := range a.objects {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return err
 		}
 
@@ -216,14 +251,24 @@ func (a *FolderArchive) writeTo(w io.Writer) error {
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to write folder archive", err)
 		}
 
+		a.mu.Lock()
 		reader := a.readers[index]
+		cause := context.Cause(ctx)
+		a.mu.Unlock()
+		if cause != nil {
+			return cause
+		}
 		var source io.Reader = archiveObjectReader{ctx: ctx, reader: reader}
 		if object.Size < math.MaxInt64 {
 			source = io.LimitReader(source, object.Size+1)
 		}
 		size, copyErr := io.Copy(entryWriter, source)
-		closeErr := reader.Close()
-		a.readers[index] = nil
+		a.mu.Lock()
+		closeErr := a.closeReaderLocked(index)
+		a.mu.Unlock()
+		if cause := context.Cause(ctx); cause != nil {
+			return errors.Join(cause, closeErr)
+		}
 		if copyErr != nil {
 			return apperrors.Wrap(500, "folder_archive_failed", "failed to stream folder archive object", copyErr)
 		}
@@ -235,7 +280,7 @@ func (a *FolderArchive) writeTo(w io.Writer) error {
 		}
 	}
 
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	// Close writes the central directory and marks the ZIP complete. Only do

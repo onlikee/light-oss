@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -132,5 +134,153 @@ func TestArchivePartialPinReleasesHandlesAndCapacity(t *testing.T) {
 				t.Fatal("partial pin leaked admission capacity")
 			}
 		})
+	}
+}
+
+func TestArchiveInterruptsActiveReadBeforeReleasingManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{{"cancel", context.Canceled}, {"close", fs.ErrClosed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			finish := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(finish) })
+			defer unblock()
+
+			active := &archiveHandle{closed: make(chan struct{})}
+			active.Reader = archiveReadFunc(func([]byte) (int, error) {
+				close(entered)
+				select {
+				case <-active.closed:
+				case <-finish: // Ensure the test can clean up after an assertion failure.
+					return 0, io.ErrUnexpectedEOF
+				}
+				if tc.name == "close" {
+					// Simulate a backend that takes time to unwind after Close.
+					<-finish
+				}
+				return 0, fs.ErrClosed
+			})
+			pending := &archiveHandle{Reader: strings.NewReader("z"), closed: make(chan struct{})}
+			objects := newArchiveTestService(t, func(path string) (io.ReadCloser, error) {
+				if path == "docs/a" {
+					return active, nil
+				}
+				return pending, nil
+			}, "docs/a", "docs/z")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			archive, err := objects.OpenFolderArchive(ctx, "test", "docs/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- archive.StreamTo(io.Discard) }()
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("archive did not start reading")
+			}
+			if tc.name == "cancel" {
+				cancel()
+			} else {
+				go archive.Close()
+			}
+			for _, closed := range []chan struct{}{active.closed, pending.closed} {
+				select {
+				case <-closed:
+				case <-time.After(3 * time.Second):
+					t.Fatal("active stream prevented a pin from being closed")
+				}
+			}
+			if tc.name == "close" {
+				_, err := objects.OpenFolderArchive(context.Background(), "test", "docs/")
+				if err == nil || apperrors.From(err).Code != "folder_archive_busy" {
+					t.Fatalf("expected busy until the stream returns: %v", err)
+				}
+				if err := archive.Close(); err != nil {
+					t.Fatal(err)
+				}
+				unblock()
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("stream error = %v, want %v", err, tc.want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("stream did not finish")
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if budget := objects.archiveBudget; budget.reserved != 0 || budget.preparing != 0 {
+				t.Fatalf("budget after close: %d reserved, %d preparing", budget.reserved, budget.preparing)
+			}
+		})
+	}
+}
+
+type archiveReadFunc func([]byte) (int, error)
+
+func (read archiveReadFunc) Read(p []byte) (int, error) { return read(p) }
+
+func TestArchiveCancellationDuringPinning(t *testing.T) {
+	first := &archiveHandle{Reader: strings.NewReader("a"), closed: make(chan struct{})}
+	second := &archiveHandle{Reader: strings.NewReader("b"), closed: make(chan struct{})}
+	opening := make(chan struct{})
+	resume := make(chan struct{})
+	finishOpen := sync.OnceFunc(func() { close(resume) })
+	defer finishOpen()
+	objects := newArchiveTestService(t, func(path string) (io.ReadCloser, error) {
+		if path == "docs/a" {
+			return first, nil
+		}
+		close(opening)
+		<-resume
+		return second, nil
+	}, "docs/a", "docs/b")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := objects.OpenFolderArchive(ctx, "test", "docs/")
+		done <- err
+	}()
+	select {
+	case <-opening:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second open did not start")
+	}
+	cancel()
+	select {
+	case <-first.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending Open retained an earlier pin")
+	}
+	budget := objects.archiveBudget
+	budget.mu.Lock()
+	reserved := budget.reserved
+	budget.mu.Unlock()
+	if reserved != 2 {
+		t.Fatalf("opening manifest reserved %d slots, want 2", reserved)
+	}
+	finishOpen()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("admission error = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled admission did not return")
+	}
+	select {
+	case <-second.closed:
+	default:
+		t.Fatal("late-opening handle was not closed")
+	}
+	if budget.reserved != 0 || budget.preparing != 0 {
+		t.Fatal("canceled preparation retained admission capacity")
 	}
 }

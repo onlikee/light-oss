@@ -214,6 +214,8 @@ light-oss 适合内部工具、原型系统、轻量私有部署，以及需要�
 
 数据库升级需要 MySQL 8.0.17 或更高的 8.x 版本。空库依次应用合并后的 v1 基线、v13 和 v14，已使用该基线的 v1 或 v13 数据库可以原地升级。v14 为对账时的暂存路径查询添加索引。v13 保留已有对象键的拼写，并区分大小写和重音。新增的键在原排序规则下重名时，回滚会失败。使用历史 v1 至 v12 迁移链建库的实例需要单独迁移数据。升级前同步备份数据库与 Blob 卷，并核对数据库结构。[数据库迁移手册](backend/docs/storage-lifecycle-operations.zh-CN.md)
 
+从合并版 v1 启动时，服务会先用旧排序规则核对静态站点，修复能唯一确定的根目录、首页和错误页拼写，遇到歧义则在 v13 前停止。对已升级到 v13 或 v14 的库，可在 `backend/` 运行 `go run ./cmd/server -repair-site-paths=check`，审核计划后再选择 `-repair-site-paths=apply`。v1 升级前也可用同一命令预检。直接执行迁移 SQL 会跳过服务端预检。[数据库迁移手册](backend/docs/storage-lifecycle-operations.zh-CN.md)
+
 手动测试 API 时可以先设置：
 
 ```bash

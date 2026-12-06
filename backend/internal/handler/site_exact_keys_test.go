@@ -1,0 +1,117 @@
+package handler_test
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func assertSiteVersion(t *testing.T, router http.Handler, host, target, contents string, status int) {
+	t.Helper()
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := httptest.NewRequest(method, target, nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		wantBody := contents
+		if method == http.MethodHead {
+			wantBody = ""
+		}
+		wantETag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(contents)))
+		if rec.Code != status || rec.Body.String() != wantBody || rec.Header().Get("ETag") != wantETag || rec.Header().Get("Content-Length") != strconv.Itoa(len(contents)) {
+			t.Fatalf("%s %s%s: got status=%d body=%q ETag=%q length=%q", method, host, target, rec.Code, rec.Body.String(), rec.Header().Get("ETag"), rec.Header().Get("Content-Length"))
+		}
+	}
+}
+
+func TestHostedSiteUsesExactObjectKeysAndDocumentPaths(t *testing.T) {
+	router := newTestRouter(t, 8*1024)
+	createBucket(t, router, "websites")
+	const root = "/api/v1/buckets/websites/objects/%20pages%20/"
+	uploadObject(t, router, root+"file", "plain", "public")
+	uploadObject(t, router, root+"file%20", "trailing", "public")
+	uploadObject(t, router, root+"file%C2%A0", "nonbreaking", "public")
+	uploadObject(t, router, root+"file%20%20", "hidden", "private")
+	uploadObject(t, router, root+"%20index%20", "home", "public")
+	uploadObject(t, router, root+"%20error%20", "missing", "public")
+	site := createSite(t, router, `{"bucket":"websites","root_prefix":"/ pages ","index_document":"/ index ","error_document":"/ error ","enabled":true,"domains":["pages.localhost"]}`)
+	if site.RootPrefix != " pages /" || site.IndexDocument != " index " || site.ErrorDocument != " error " {
+		t.Fatalf("site configuration changed object paths: %+v", site)
+	}
+	for _, path := range []string{"/file%20", fmt.Sprintf("/sites/%d/file%%20", site.ID)} {
+		assertSiteVersion(t, router, "pages.localhost", path, "trailing", http.StatusOK)
+	}
+	assertSiteVersion(t, router, "pages.localhost", "/file", "plain", http.StatusOK)
+	assertSiteVersion(t, router, "pages.localhost", "/file%C2%A0", "nonbreaking", http.StatusOK)
+	assertSiteVersion(t, router, "pages.localhost", "/file%20%20", "missing", http.StatusNotFound)
+	assertSiteVersion(t, router, "pages.localhost", "/", "home", http.StatusOK)
+	assertSiteVersion(t, router, "pages.localhost", "/missing", "missing", http.StatusNotFound)
+}
+
+func TestPublishExistingObjectPreservesWhitespaceOnlyComponent(t *testing.T) {
+	router := newTestRouter(t, 8*1024)
+	createBucket(t, router, "websites")
+	// The complete key is valid. Its final path component is exactly one space.
+	uploadObject(t, router, "/api/v1/buckets/websites/objects/%20pages%20/%20", "chosen", "private")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sites/publish/object", strings.NewReader(`{"bucket":"websites","object_key":" pages / ","domains":["published.localhost"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer dev-token")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("publish object: %d %s", rec.Code, rec.Body.String())
+	}
+	var body apiEnvelope[siteResponse]
+	decodeJSON(t, rec.Body.Bytes(), &body)
+	if body.Data.RootPrefix != " pages /" || body.Data.IndexDocument != " " {
+		t.Fatalf("site changed selected key: %+v", body.Data)
+	}
+	assertSiteVersion(t, router, "published.localhost", "/", "chosen", http.StatusOK)
+}
+
+func TestMultipartSitePublishingPreservesExactKeys(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		name := "file"
+		if directory {
+			name = "directory"
+		}
+		t.Run(name, func(t *testing.T) {
+			router := newTestRouter(t, 8*1024)
+			createBucket(t, router, "websites")
+			fields := map[string]string{"bucket": "websites", "parent_prefix": " parent ", "error_document": " error ", "domains": `["deploy.localhost"]`}
+			files := map[string]multipartUploadFile{"file": {Filename: " page ", Content: "published"}}
+			target := "/api/v1/sites/publish/file"
+			wantRoot := " parent /"
+			if directory {
+				target = "/api/v1/sites/publish"
+				fields["manifest"] = `[{"file_field":"file","relative_path":" child / page "}]`
+				fields["index_document"] = " page "
+				wantRoot += " child /"
+			}
+			req := newMultipartBatchUploadRequest(t, target, fields, files)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("publish: %d %s", rec.Code, rec.Body.String())
+			}
+			var site siteResponse
+			if directory {
+				var result apiEnvelope[publishSiteResponse]
+				decodeJSON(t, rec.Body.Bytes(), &result)
+				site = result.Data.Site
+			} else {
+				var result apiEnvelope[siteResponse]
+				decodeJSON(t, rec.Body.Bytes(), &result)
+				site = result.Data
+			}
+			if site.RootPrefix != wantRoot || site.IndexDocument != " page " || site.ErrorDocument != " error " {
+				t.Fatalf("wrong site configuration: %+v", site)
+			}
+			assertSiteVersion(t, router, "deploy.localhost", "/", "published", http.StatusOK)
+		})
+	}
+}

@@ -59,7 +59,7 @@ func (h *apiHandler) uploadObjectBatch(c *gin.Context) {
 		return
 	}
 
-	prefix := strings.TrimSpace(form.values["prefix"])
+	prefix := form.values["prefix"]
 	visibility := strings.TrimSpace(form.values["visibility"])
 	allowOverwrite, err := parseOptionalBool(c.GetHeader("X-Allow-Overwrite"))
 	if err != nil {
@@ -105,8 +105,8 @@ func buildUploadBatchItemsFromManifest(
 
 	for _, entry := range manifest {
 		fileField := strings.TrimSpace(entry.FileField)
-		relativePath := strings.TrimSpace(entry.RelativePath)
-		if fileField == "" || relativePath == "" {
+		relativePath := entry.RelativePath
+		if fileField == "" || strings.TrimSpace(relativePath) == "" {
 			return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest entry is invalid")
 		}
 		if _, exists := seenFileFields[fileField]; exists {
@@ -216,7 +216,7 @@ func readBatchMultipartRequest(reader *multipart.Reader, tempDir string, metadat
 					return nil, err
 				}
 			} else {
-				form.values[strings.Clone(name)] = strings.TrimSpace(string(raw))
+				form.values[strings.Clone(name)] = string(raw)
 			}
 			continue
 		}

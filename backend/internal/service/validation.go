@@ -157,8 +157,8 @@ func SanitizeOriginalFilename(name string) string {
 	return candidate
 }
 
-func NormalizeSiteRootPrefix(prefix string) (string, error) {
-	normalized := strings.TrimSpace(strings.ReplaceAll(prefix, "\\", "/"))
+func normalizeSitePrefix(prefix string) (string, error) {
+	normalized := strings.ReplaceAll(prefix, "\\", "/")
 	normalized = strings.TrimPrefix(normalized, "/")
 	if normalized == "" {
 		return "", nil
@@ -167,14 +167,22 @@ func NormalizeSiteRootPrefix(prefix string) (string, error) {
 		normalized += "/"
 	}
 	if err := ValidateFolderPrefix(normalized); err != nil {
-		return "", apperrors.New(http.StatusBadRequest, "invalid_website_config", "root_prefix is invalid")
+		return "", err
 	}
 
 	return normalized, nil
 }
 
-func NormalizeSiteDocument(value string, defaultValue string, allowEmpty bool) (string, error) {
-	normalized := strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
+func NormalizeSiteRootPrefix(prefix string) (string, error) {
+	normalized, err := normalizeSitePrefix(prefix)
+	if err != nil {
+		return "", apperrors.New(http.StatusBadRequest, "invalid_website_config", "root_prefix is invalid")
+	}
+	return normalized, nil
+}
+
+func normalizeSiteDocument(rootPrefix, value, defaultValue string, allowEmpty bool) (string, error) {
+	normalized := strings.ReplaceAll(value, "\\", "/")
 	normalized = strings.TrimPrefix(normalized, "/")
 	if normalized == "" {
 		if allowEmpty {
@@ -182,7 +190,7 @@ func NormalizeSiteDocument(value string, defaultValue string, allowEmpty bool) (
 		}
 		normalized = defaultValue
 	}
-	if err := ValidateObjectKey(normalized); err != nil {
+	if err := ValidateObjectKey(rootPrefix + normalized); err != nil {
 		return "", apperrors.New(http.StatusBadRequest, "invalid_website_config", "document path is invalid")
 	}
 

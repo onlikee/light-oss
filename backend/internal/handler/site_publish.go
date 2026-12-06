@@ -62,10 +62,10 @@ func (h *apiHandler) publishSite(c *gin.Context) {
 
 	result, err := h.sitePublishService.Publish(c.Request.Context(), service.PublishSiteUploadInput{
 		BucketName:    strings.TrimSpace(form.values["bucket"]),
-		ParentPrefix:  strings.TrimSpace(form.values["parent_prefix"]),
+		ParentPrefix:  form.values["parent_prefix"],
 		Enabled:       enabled,
-		IndexDocument: strings.TrimSpace(form.values["index_document"]),
-		ErrorDocument: strings.TrimSpace(form.values["error_document"]),
+		IndexDocument: form.values["index_document"],
+		ErrorDocument: form.values["error_document"],
 		SPAFallback:   spaFallback,
 		Domains:       domains,
 		Items:         items,

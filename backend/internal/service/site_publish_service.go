@@ -59,7 +59,7 @@ func (s *SitePublishService) Publish(
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_request", "domains is required")
 	}
 
-	parentPrefix, err := normalizePublishParentPrefix(input.ParentPrefix)
+	parentPrefix, err := normalizeSitePrefix(input.ParentPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -171,14 +171,9 @@ func sharedTopLevelFolderName(items []UploadObjectBatchItemInput) (string, error
 			return "", invalidBatchManifestError(err)
 		}
 
-		segments := strings.Split(item.RelativePath, "/")
-		if len(segments) < 2 {
+		currentTopLevel, _, hasFolder := strings.Cut(item.RelativePath, "/")
+		if !hasFolder {
 			return "", apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest entry must include a top-level folder")
-		}
-
-		currentTopLevel := strings.TrimSpace(segments[0])
-		if currentTopLevel == "" {
-			return "", apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest entry is invalid")
 		}
 
 		if topLevelFolder == "" {
@@ -191,20 +186,4 @@ func sharedTopLevelFolderName(items []UploadObjectBatchItemInput) (string, error
 	}
 
 	return topLevelFolder, nil
-}
-
-func normalizePublishParentPrefix(value string) (string, error) {
-	normalized := strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
-	normalized = strings.TrimPrefix(normalized, "/")
-	if normalized == "" {
-		return "", nil
-	}
-	if !strings.HasSuffix(normalized, "/") {
-		normalized += "/"
-	}
-	if err := ValidateFolderPrefix(normalized); err != nil {
-		return "", err
-	}
-
-	return normalized, nil
 }
