@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
@@ -30,24 +28,18 @@ type PublishSiteUploadOutput struct {
 }
 
 type SitePublishService struct {
-	gormDB      *gorm.DB
 	objectRepo  *repository.ObjectRepository
-	siteRepo    *repository.SiteRepository
 	siteService *SiteService
 	blobs       *BlobLifecycleService
 }
 
 func NewSitePublishService(
-	gormDB *gorm.DB,
 	objectRepo *repository.ObjectRepository,
-	siteRepo *repository.SiteRepository,
 	blobLifecycle *BlobLifecycleService,
 	siteService *SiteService,
 ) *SitePublishService {
 	return &SitePublishService{
-		gormDB:      gormDB,
 		objectRepo:  objectRepo,
-		siteRepo:    siteRepo,
 		blobs:       blobLifecycle,
 		siteService: siteService,
 	}
@@ -60,7 +52,7 @@ func (s *SitePublishService) Publish(
 	if len(input.Items) == 0 {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at least one file")
 	}
-	if len(input.Items) > maxBatchUploadItems {
+	if len(input.Items) > MaxBatchUploadItems {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at most 2000 files")
 	}
 	if len(input.Domains) == 0 {
@@ -130,15 +122,15 @@ func (s *SitePublishService) Publish(
 	}
 
 	var createdSite *model.Site
-	err = s.blobs.Publish(ctx, stagedBlobs, func(tx *gorm.DB) ([]string, error) {
-		objectRepo := s.objectRepo.WithDB(tx)
-		siteRepo := s.siteRepo.WithDB(tx)
+	err = s.blobs.Publish(ctx, stagedBlobs, func(tx repository.PublishMetadata) ([]string, error) {
+		objectRepo := tx.Objects
+		siteRepo := tx.Sites
 		existingObjects, err := findActiveObjectsInBatches(ctx, objectRepo, input.BucketName, objectKeys, true)
 		if err != nil {
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up objects", err)
 		}
 		if err := objectRepo.UpsertBatch(ctx, objectsToSave, metadataWriteBatchSize); err != nil {
-			if isForeignKeyError(err) {
+			if errors.Is(err, repository.ErrForeignKey) {
 				return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 			}
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_metadata_failed", "failed to save object metadata", err)
@@ -151,10 +143,10 @@ func (s *SitePublishService) Publish(
 		return storagePathsFromObjects(existingObjects), nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "domain_conflict", "domain is already bound to another site")
 		}
-		if isForeignKeyError(err) {
+		if errors.Is(err, repository.ErrForeignKey) {
 			return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 

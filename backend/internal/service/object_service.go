@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"time"
 
 	"gorm.io/gorm"
 
+	"light-oss/backend/internal/config"
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
@@ -42,12 +44,13 @@ type ListObjectsOutput struct {
 }
 
 type ObjectService struct {
-	gormDB      *gorm.DB
-	bucketRepo  *repository.BucketRepository
-	objectRepo  *repository.ObjectRepository
-	recycleRepo *repository.RecycleBinRepository
-	storage     BlobReader
-	blobs       *BlobLifecycleService
+	gormDB        *gorm.DB
+	bucketRepo    *repository.BucketRepository
+	objectRepo    *repository.ObjectRepository
+	recycleRepo   *repository.RecycleBinRepository
+	storage       BlobReader
+	blobs         *BlobLifecycleService
+	archiveBudget *archiveBudget
 }
 
 func NewObjectService(
@@ -58,13 +61,26 @@ func NewObjectService(
 	blobStore BlobReader,
 	blobLifecycle *BlobLifecycleService,
 ) *ObjectService {
+	return NewObjectServiceWithArchiveLimits(gormDB, bucketRepo, objectRepo, recycleRepo, blobStore, blobLifecycle, config.DefaultArchiveLimits())
+}
+
+func NewObjectServiceWithArchiveLimits(
+	gormDB *gorm.DB,
+	bucketRepo *repository.BucketRepository,
+	objectRepo *repository.ObjectRepository,
+	recycleRepo *repository.RecycleBinRepository,
+	blobStore BlobReader,
+	blobLifecycle *BlobLifecycleService,
+	limits config.ArchiveLimits,
+) *ObjectService {
 	return &ObjectService{
-		gormDB:      gormDB,
-		bucketRepo:  bucketRepo,
-		objectRepo:  objectRepo,
-		recycleRepo: recycleRepo,
-		storage:     blobStore,
-		blobs:       blobLifecycle,
+		gormDB:        gormDB,
+		bucketRepo:    bucketRepo,
+		objectRepo:    objectRepo,
+		recycleRepo:   recycleRepo,
+		storage:       blobStore,
+		blobs:         blobLifecycle,
+		archiveBudget: newArchiveBudget(limits),
 	}
 }
 
@@ -112,14 +128,14 @@ func (s *ObjectService) Upload(ctx context.Context, input UploadObjectInput) (*m
 	}
 
 	var saved *model.Object
-	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx *gorm.DB) ([]string, error) {
-		objectRepo := s.objectRepo.WithDB(tx)
+	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx repository.PublishMetadata) ([]string, error) {
+		objectRepo := tx.Objects
 		releasedPaths := make([]string, 0, 1)
 		if input.AllowOverwrite {
 			existing, findErr := objectRepo.FindActiveForUpdate(ctx, input.BucketName, input.ObjectKey)
 			if findErr == nil {
 				releasedPaths = append(releasedPaths, existing.StoragePath)
-			} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
+			} else if !errors.Is(findErr, repository.ErrNotFound) {
 				return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", findErr)
 			}
 			saved, err = objectRepo.Upsert(ctx, object)
@@ -127,10 +143,10 @@ func (s *ObjectService) Upload(ctx context.Context, input UploadObjectInput) (*m
 			saved, err = objectRepo.Create(ctx, object)
 		}
 		if err != nil {
-			if !input.AllowOverwrite && (errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err)) {
+			if !input.AllowOverwrite && errors.Is(err, repository.ErrDuplicate) {
 				return nil, apperrors.New(http.StatusConflict, "object_exists", "object already exists; set X-Allow-Overwrite=true to overwrite")
 			}
-			if isForeignKeyError(err) {
+			if errors.Is(err, repository.ErrForeignKey) {
 				return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 			}
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_metadata_failed", "failed to save object metadata", err)
@@ -150,9 +166,28 @@ func (s *ObjectService) Open(ctx context.Context, bucketName string, objectKey s
 		return nil, nil, err
 	}
 
-	reader, err := s.storage.Open(object.StoragePath)
-	if err != nil {
-		return nil, nil, apperrors.Wrap(http.StatusInternalServerError, "object_open_failed", "failed to open object content", err)
+	reader, openErr := s.storage.Open(object.StoragePath)
+	if errors.Is(openErr, fs.ErrNotExist) {
+		// An overwrite can replace the row and retire the first blob between
+		// lookup and open. Hold the current row only until its handle is open.
+		err = s.objectRepo.Transaction(ctx, func(repo *repository.ObjectRepository) error {
+			current, err := repo.FindActiveForRead(ctx, bucketName, objectKey)
+			if err != nil {
+				return err
+			}
+			object = current
+			reader, openErr = s.storage.Open(current.StoragePath)
+			return nil
+		})
+		if err != nil {
+			if reader != nil {
+				_ = reader.Close()
+			}
+			return nil, nil, objectLookupError(err)
+		}
+	}
+	if openErr != nil {
+		return nil, nil, apperrors.Wrap(http.StatusInternalServerError, "object_open_failed", "failed to open object content", openErr)
 	}
 
 	return object, reader, nil
@@ -168,14 +203,17 @@ func (s *ObjectService) GetMetadata(ctx context.Context, bucketName string, obje
 
 	object, err := s.objectRepo.FindActive(ctx, bucketName, objectKey)
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
-		}
-
-		return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
+		return nil, objectLookupError(err)
 	}
 
 	return object, nil
+}
+
+func objectLookupError(err error) error {
+	if errors.Is(err, repository.ErrNotFound) {
+		return apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
+	}
+	return apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
 }
 
 func (s *ObjectService) List(ctx context.Context, input ListObjectsInput) (*ListObjectsOutput, error) {
@@ -239,8 +277,8 @@ func (s *ObjectService) Delete(ctx context.Context, bucketName string, objectKey
 
 		object, err := objectRepo.FindActiveForUpdate(ctx, bucketName, objectKey)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return gorm.ErrRecordNotFound
+			if errors.Is(err, repository.ErrNotFound) {
+				return repository.ErrNotFound
 			}
 
 			return apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
@@ -257,13 +295,13 @@ func (s *ObjectService) Delete(ctx context.Context, bucketName string, objectKey
 			return apperrors.Wrap(http.StatusInternalServerError, "object_delete_failed", "failed to delete object", err)
 		}
 		if !deleted {
-			return gorm.ErrRecordNotFound
+			return repository.ErrNotFound
 		}
 
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
 		}
 		if appErr := apperrors.From(err); appErr.Code != "internal_error" {
@@ -296,7 +334,7 @@ func (s *ObjectService) UpdateVisibility(
 
 	object, err := s.objectRepo.UpdateVisibility(ctx, bucketName, objectKey, visibility)
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
 		}
 

@@ -2,22 +2,16 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"light-oss/backend/internal/model"
 )
-
-func TestLikePrefixPatternUsesPortableEscapeCharacter(t *testing.T) {
-	got := likePrefixPattern(`LOVE/%_!\docs`)
-	want := `LOVE/!%!_!!\docs%`
-	if got != want {
-		t.Fatalf("unexpected like prefix pattern: got %q want %q", got, want)
-	}
-}
 
 func TestListActiveByPrefixForUpdateOrderedAddsUpdateLock(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:object-prefix-lock?mode=memory&cache=shared"), &gorm.Config{})
@@ -106,28 +100,41 @@ func testRepositoryObject(bucketName string, objectKey string) *model.Object {
 	}
 }
 
-func TestApplyObjectKeyPrefixFilterUsesPortableEscapeClause(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{DryRun: true})
+func TestObjectKeyPrefixMatchesGoStringPrefix(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
-		t.Fatalf("open dry-run db: %v", err)
+		t.Fatal(err)
 	}
-
-	stmt := applyObjectKeyPrefixFilter(db.Model(&model.Object{}), "LOVE/%_!").
-		Order("object_key ASC").
-		Find(&[]model.Object{}).
-		Statement
-
-	sql := stmt.SQL.String()
-	if !strings.Contains(sql, "ESCAPE '!'") {
-		t.Fatalf("expected portable escape clause, got %q", sql)
+	if err := db.AutoMigrate(&model.Object{}); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(sql, `ESCAPE '\'`) {
-		t.Fatalf("unexpected mysql-incompatible escape clause in %q", sql)
+	maxRune := string(utf8.MaxRune)
+	keys := []string{"Docs/a", "docs/a", "docs/a ", "docs/a b", "docs/á", "docs/a\u0301",
+		"x%_!/?*", "x_a", "a\ud7ff", "a\ue000", "a" + maxRune + "b", "b", maxRune, maxRune + "a"}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if err := db.Create(testRepositoryObject("bucket", key)).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(stmt.Vars) != 1 {
-		t.Fatalf("expected 1 query var, got %d", len(stmt.Vars))
-	}
-	if got, ok := stmt.Vars[0].(string); !ok || got != `LOVE/!%!_!!%` {
-		t.Fatalf("unexpected pattern var %#v", stmt.Vars[0])
+	repo := NewObjectRepository(db)
+	for _, prefix := range []string{"", "docs/", "docs/a ", "Docs/", "x%_!", "docs/á", "docs/a\u0301", "a\ud7ff", "a" + maxRune, maxRune} {
+		var want []string
+		for _, key := range keys {
+			if strings.HasPrefix(key, prefix) {
+				want = append(want, key)
+			}
+		}
+		objects, err := repo.ListArchiveEntries(context.Background(), "bucket", prefix, len(keys))
+		if err != nil {
+			t.Fatalf("list prefix %q: %v", prefix, err)
+		}
+		var got []string
+		for _, object := range objects {
+			got = append(got, object.ObjectKey)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("prefix %q: got %q, want %q", prefix, got, want)
+		}
 	}
 }

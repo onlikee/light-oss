@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -16,6 +17,27 @@ const (
 	RateLimitBackendMySQL       = "mysql"
 )
 
+// ArchiveLimits bounds a single folder manifest and the pins shared by one server.
+type ArchiveLimits struct {
+	MaxEntries   int
+	MaxOpenFiles int
+}
+
+func DefaultArchiveLimits() ArchiveLimits {
+	return ArchiveLimits{MaxEntries: 256, MaxOpenFiles: 512}
+}
+
+func (limits ArchiveLimits) Validate() error {
+	switch {
+	case limits.MaxEntries <= 0 || limits.MaxEntries == math.MaxInt:
+		return fmt.Errorf("APP_MAX_ARCHIVE_ENTRIES must be positive and allow one extra row for overflow detection")
+	case limits.MaxOpenFiles < limits.MaxEntries:
+		return fmt.Errorf("APP_MAX_ARCHIVE_OPEN_FILES must be at least APP_MAX_ARCHIVE_ENTRIES")
+	default:
+		return nil
+	}
+}
+
 type Config struct {
 	AppEnv                         string
 	AppAddr                        string
@@ -29,6 +51,7 @@ type Config struct {
 	StorageMode                    string
 	StorageRoot                    string
 	StorageStagingTTLSeconds       int64
+	Archive                        ArchiveLimits
 	MaxUploadSizeBytes             int64
 	MaxMultipartMemoryBytes        int64
 	ChunkSizeBytes                 int64
@@ -76,6 +99,9 @@ func Load() (Config, error) {
 	v.SetDefault("APP_STORAGE_MODE", StorageModeLocal)
 	v.SetDefault("APP_STORAGE_ROOT", `.\light-oss-data\storage`)
 	v.SetDefault("APP_STORAGE_STAGING_TTL_SECONDS", int64(86400))
+	archiveDefaults := DefaultArchiveLimits()
+	v.SetDefault("APP_MAX_ARCHIVE_ENTRIES", archiveDefaults.MaxEntries)
+	v.SetDefault("APP_MAX_ARCHIVE_OPEN_FILES", archiveDefaults.MaxOpenFiles)
 	v.SetDefault("APP_MAX_UPLOAD_SIZE_BYTES", int64(50*1024*1024))
 	v.SetDefault("APP_MAX_MULTIPART_MEMORY_BYTES", int64(8*1024*1024))
 	v.SetDefault("APP_CHUNK_SIZE_BYTES", int64(8*1024*1024))
@@ -103,6 +129,10 @@ func Load() (Config, error) {
 	v.SetDefault("APP_SHUTDOWN_TIMEOUT_SECONDS", 10)
 
 	cfg := Config{
+		Archive: ArchiveLimits{
+			MaxEntries:   v.GetInt("APP_MAX_ARCHIVE_ENTRIES"),
+			MaxOpenFiles: v.GetInt("APP_MAX_ARCHIVE_OPEN_FILES"),
+		},
 		AppEnv:                         strings.ToLower(v.GetString("APP_ENV")),
 		AppAddr:                        v.GetString("APP_ADDR"),
 		DatabaseDSN:                    v.GetString("DB_DSN"),
@@ -213,6 +243,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("APP_RATE_LIMIT_CACHE_MAX_ENTRIES must be greater than zero")
 	}
 
+	if err := cfg.Archive.Validate(); err != nil {
+		return Config{}, err
+	}
 	if err := validateTrustedProxies(cfg.TrustedProxies); err != nil {
 		return Config{}, err
 	}

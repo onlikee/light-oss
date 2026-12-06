@@ -3,8 +3,6 @@ package service
 import (
 	"path"
 	"strings"
-
-	"light-oss/backend/internal/model"
 )
 
 func matchesExplorerSearch(name string, search string) bool {
@@ -67,9 +65,4 @@ func parentFolderPath(folderPath string) string {
 
 func isFolderMarkerKey(key string) bool {
 	return path.Base(key) == folderMarkerFilename
-}
-
-func cloneObject(object model.Object) *model.Object {
-	copy := object
-	return &copy
 }

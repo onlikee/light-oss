@@ -1808,7 +1808,7 @@
         "tags": ["文件夹"],
         "operationId": "downloadFolderArchive",
         "summary": "将文件夹下载为 ZIP 压缩包",
-        "description": "为指定的非根目录文件夹路径流式返回 ZIP 压缩包。压缩包会保留当前文件夹名称作为顶层目录，包含所有嵌套文件，保留通过文件夹标记对象创建的空子文件夹，并排除内部 .light-oss-folder 标记文件。",
+        "description": "为指定的非根目录文件夹路径流式返回 ZIP 压缩包。压缩包会保留当前文件夹名称作为顶层目录，包含所有嵌套文件，保留通过文件夹标记对象创建的空子文件夹，并排除内部 .light-oss-folder 标记文件。 服务通过一次查询选取目录成员，在发送 ZIP 数据前打开各文件的所选版本。传输开始后覆盖、永久删除或增加成员均不改变本次归档。",
         "security": [
           {
             "bearerAuth": []
@@ -1887,6 +1887,36 @@
               }
             }
           },
+          "409": {
+            "description": "发送 ZIP 数据前，所选对象版本已被清理。请重新下载。错误码为 folder_archive_changed。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "413": {
+            "description": "清单超过本机配置上限（含目录标记）。请选择子目录或调整上限。错误码为 folder_archive_too_large。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
           "429": {
             "description": "请求超过限流阈值。错误代码：rate_limited。",
             "content": {
@@ -1918,7 +1948,7 @@
             }
           },
           "503": {
-            "description": "共享限流后端不可用。错误代码：rate_limit_unavailable。",
+            "description": "本进程的 ZIP 容量繁忙（folder_archive_busy），或共享限流后端不可用（rate_limit_unavailable）。可稍后重试。",
             "content": {
               "application/json": {
                 "schema": {

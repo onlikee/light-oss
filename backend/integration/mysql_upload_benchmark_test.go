@@ -147,7 +147,7 @@ func newMySQLUploadBenchmarkFixture(b *testing.B, historySize int) *mysqlUploadB
 	storageRoot := b.TempDir()
 	localStorage := storage.NewLocalStorage(storageRoot)
 	blobRepo := repository.NewStorageBlobRepository(db)
-	blobLifecycle := service.NewBlobLifecycleService(zap.NewNop(), db, localStorage, blobRepo, 0)
+	blobLifecycle := service.NewBlobLifecycleService(zap.NewNop(), localStorage, blobRepo, 0)
 	objectService := service.NewObjectService(
 		db,
 		repository.NewBucketRepository(db),

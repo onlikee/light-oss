@@ -5,34 +5,23 @@ import (
 	"errors"
 	"net/http"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
 )
 
 type BucketService struct {
-	bucketRepo  *repository.BucketRepository
-	objectRepo  *repository.ObjectRepository
-	recycleRepo *repository.RecycleBinRepository
-	siteRepo    *repository.SiteRepository
-	blobs       *BlobLifecycleService
+	bucketRepo *repository.BucketRepository
+	blobs      *BlobLifecycleService
 }
 
 func NewBucketService(
 	bucketRepo *repository.BucketRepository,
-	objectRepo *repository.ObjectRepository,
-	recycleRepo *repository.RecycleBinRepository,
-	siteRepo *repository.SiteRepository,
 	blobLifecycle *BlobLifecycleService,
 ) *BucketService {
 	return &BucketService{
-		bucketRepo:  bucketRepo,
-		objectRepo:  objectRepo,
-		recycleRepo: recycleRepo,
-		siteRepo:    siteRepo,
-		blobs:       blobLifecycle,
+		bucketRepo: bucketRepo,
+		blobs:      blobLifecycle,
 	}
 }
 
@@ -43,7 +32,7 @@ func (s *BucketService) Create(ctx context.Context, name string) (*model.Bucket,
 
 	bucket := &model.Bucket{Name: name}
 	if err := s.bucketRepo.Create(ctx, bucket); err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "bucket_exists", "bucket already exists")
 		}
 
@@ -67,14 +56,14 @@ func (s *BucketService) Delete(ctx context.Context, name string) error {
 		return err
 	}
 
-	err := s.blobs.Publish(ctx, nil, func(tx *gorm.DB) ([]string, error) {
-		bucketRepo := s.bucketRepo.WithDB(tx)
-		objectRepo := s.objectRepo.WithDB(tx)
-		recycleRepo := s.recycleRepo.WithDB(tx)
-		siteRepo := s.siteRepo.WithDB(tx)
+	err := s.blobs.Publish(ctx, nil, func(tx repository.PublishMetadata) ([]string, error) {
+		bucketRepo := tx.Buckets
+		objectRepo := tx.Objects
+		recycleRepo := tx.RecycleBin
+		siteRepo := tx.Sites
 
 		if _, err := bucketRepo.LockByName(ctx, name); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return nil, err
 			}
 
@@ -119,13 +108,13 @@ func (s *BucketService) Delete(ctx context.Context, name string) error {
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "bucket_delete_failed", "failed to delete bucket", err)
 		}
 		if !deleted {
-			return nil, gorm.ErrRecordNotFound
+			return nil, repository.ErrNotFound
 		}
 
 		return storagePaths, nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 		if appErr := apperrors.From(err); appErr.Code != "internal_error" {

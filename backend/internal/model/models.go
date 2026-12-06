@@ -43,7 +43,7 @@ const (
 type StorageBlob struct {
 	ID                    string            `gorm:"primaryKey;size:36;index:idx_storage_blobs_status_created,priority:3;index:idx_storage_blobs_staging_lease,priority:3"`
 	StoragePath           string            `gorm:"size:512;not null;uniqueIndex"`
-	StagingPath           *string           `gorm:"size:512"`
+	StagingPath           *string           `gorm:"size:512;index:idx_storage_blobs_staging_path"`
 	Size                  uint64            `gorm:"not null;default:0"`
 	RefCount              uint64            `gorm:"not null;default:0"`
 	Status                StorageBlobStatus `gorm:"size:32;not null;index:idx_storage_blobs_status_created,priority:1;index:idx_storage_blobs_staging_lease,priority:1"`

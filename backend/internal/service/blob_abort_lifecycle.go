@@ -146,7 +146,11 @@ func (s *BlobLifecycleService) abortBatch(ctx context.Context, stagedBlobs []*St
 	if len(cleanupBlobs) == 0 {
 		return
 	}
-	now := time.Now().UTC()
+	now, err := s.blobRepo.DatabaseTime(ctx)
+	if err != nil {
+		s.logger.Error("read cleanup scheduling time", zap.Error(err))
+		return
+	}
 	jobs := make([]model.StorageCleanupJob, 0, len(cleanupBlobs))
 	for blobID, staged := range cleanupBlobs {
 		jobs = append(jobs, model.StorageCleanupJob{

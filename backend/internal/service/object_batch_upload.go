@@ -7,15 +7,13 @@ import (
 	"net/http"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
 )
 
 const (
-	maxBatchUploadItems    = 2000
+	MaxBatchUploadItems    = 2000
 	metadataWriteBatchSize = 100
 )
 
@@ -53,7 +51,7 @@ func (s *ObjectService) UploadBatch(
 	if len(input.Items) == 0 {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at least one file")
 	}
-	if len(input.Items) > maxBatchUploadItems {
+	if len(input.Items) > MaxBatchUploadItems {
 		return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest must contain at most 2000 files")
 	}
 
@@ -124,8 +122,8 @@ func (s *ObjectService) UploadBatch(
 
 	objectKeys := collectPreparedObjectKeys(preparedItems)
 	uploadedItems := make([]model.Object, 0, len(objectsToSave))
-	err = s.blobs.Publish(ctx, stagedBlobs, func(tx *gorm.DB) ([]string, error) {
-		repo := s.objectRepo.WithDB(tx)
+	err = s.blobs.Publish(ctx, stagedBlobs, func(tx repository.PublishMetadata) ([]string, error) {
+		repo := tx.Objects
 		existingObjects, err := findActiveObjectsInBatches(ctx, repo, input.BucketName, objectKeys, true)
 		if err != nil {
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up objects", err)
@@ -140,10 +138,10 @@ func (s *ObjectService) UploadBatch(
 			err = repo.CreateBatch(ctx, objectsToSave, metadataWriteBatchSize)
 		}
 		if err != nil {
-			if !input.AllowOverwrite && (errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err)) {
+			if !input.AllowOverwrite && errors.Is(err, repository.ErrDuplicate) {
 				return nil, apperrors.New(http.StatusConflict, "object_exists", "one or more objects already exist; set X-Allow-Overwrite=true to overwrite")
 			}
-			if isForeignKeyError(err) {
+			if errors.Is(err, repository.ErrForeignKey) {
 				return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 			}
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_metadata_failed", "failed to save object metadata", err)
@@ -225,7 +223,7 @@ func stageBatchUploadItems(
 
 func findActiveObjectsInBatches(
 	ctx context.Context,
-	repo *repository.ObjectRepository,
+	repo repository.PublishObjects,
 	bucketName string,
 	objectKeys []string,
 	forUpdate bool,

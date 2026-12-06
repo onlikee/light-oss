@@ -6,10 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 type PublishObjectSiteInput struct {
@@ -36,7 +35,7 @@ func (s *SitePublishService) PublishObject(
 	}
 
 	if _, err := s.objectRepo.FindActive(ctx, input.BucketName, input.ObjectKey); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
 		}
 
@@ -58,30 +57,30 @@ func (s *SitePublishService) PublishObject(
 	}
 
 	var createdSite *model.Site
-	err = s.gormDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		objectRepo := s.objectRepo.WithDB(tx)
-		siteRepo := s.siteRepo.WithDB(tx)
+	err = s.blobs.Publish(ctx, nil, func(tx repository.PublishMetadata) ([]string, error) {
+		objectRepo := tx.Objects
+		siteRepo := tx.Sites
 
 		if _, err := objectRepo.UpdateVisibility(ctx, input.BucketName, input.ObjectKey, model.VisibilityPublic); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
+			if errors.Is(err, repository.ErrNotFound) {
+				return nil, apperrors.New(http.StatusNotFound, "object_not_found", "object not found")
 			}
 
-			return apperrors.Wrap(http.StatusInternalServerError, "object_update_failed", "failed to update object visibility", err)
+			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_update_failed", "failed to update object visibility", err)
 		}
 
 		createdSite, err = siteRepo.Create(ctx, site, domains)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
-		return nil
+		return nil, nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "domain_conflict", "domain is already bound to another site")
 		}
-		if isForeignKeyError(err) {
+		if errors.Is(err, repository.ErrForeignKey) {
 			return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 

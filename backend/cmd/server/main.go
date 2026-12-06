@@ -142,7 +142,12 @@ func main() {
 		return
 	}
 	if cleanupID := strings.TrimSpace(*orphanCleanupID); cleanupID != "" {
-		if err := storageBlobRepo.ScheduleOrphanCleanup(context.Background(), cleanupID, time.Now().UTC()); err != nil {
+		ctx := context.Background()
+		now, err := storageBlobRepo.DatabaseTime(ctx)
+		if err != nil {
+			logger.Fatal("read cleanup scheduling time", zap.Error(err))
+		}
+		if err := storageBlobRepo.ScheduleOrphanCleanup(ctx, cleanupID, now); err != nil {
 			logger.Fatal("enqueue orphan cleanup", zap.String("blob_id", cleanupID), zap.Error(err))
 		}
 		logger.Info("orphan cleanup queued", zap.String("blob_id", cleanupID))
@@ -151,7 +156,6 @@ func main() {
 
 	blobLifecycle := service.NewBlobLifecycleService(
 		logger,
-		gormDB,
 		storageDependencies.lifecycle,
 		storageBlobRepo,
 		uint64(cfg.ChunkSizeBytes),
@@ -177,11 +181,14 @@ func main() {
 		cleanupWorker.Run(workerCtx)
 	}()
 
-	bucketService := service.NewBucketService(bucketRepo, objectRepo, recycleRepo, siteRepo, blobLifecycle)
-	objectService := service.NewObjectService(gormDB, bucketRepo, objectRepo, recycleRepo, storageDependencies.reader, blobLifecycle)
+	bucketService := service.NewBucketService(bucketRepo, blobLifecycle)
+	objectService := service.NewObjectServiceWithArchiveLimits(
+		gormDB, bucketRepo, objectRepo, recycleRepo, storageDependencies.reader, blobLifecycle,
+		cfg.Archive,
+	)
 	recycleBinService := service.NewRecycleBinService(gormDB, bucketRepo, objectRepo, recycleRepo, blobLifecycle)
 	siteService := service.NewSiteService(bucketRepo, siteRepo, objectService)
-	sitePublishService := service.NewSitePublishService(gormDB, objectRepo, siteRepo, blobLifecycle, siteService)
+	sitePublishService := service.NewSitePublishService(objectRepo, blobLifecycle, siteService)
 	signService := service.NewSignService(signing.NewSigner(cfg.SigningSecret), cfg.DefaultSignedURLTTLSeconds, cfg.MaxSignedURLTTLSeconds)
 	systemStatsService := service.NewSystemStatsService(logger, storageQuotaService)
 
@@ -288,10 +295,11 @@ func newRuntimeStorageDependencies(cfg config.Config) (runtimeStorageDependencie
 	var store configuredFilesystemStore
 	switch cfg.StorageMode {
 	case config.StorageModeLocal:
-		if err := os.MkdirAll(cfg.StorageRoot, 0o755); err != nil {
+		localStore := storage.NewLocalStorage(cfg.StorageRoot)
+		if err := localStore.EnsureRoot(); err != nil {
 			return runtimeStorageDependencies{}, fmt.Errorf("create local storage root: %w", err)
 		}
-		store = storage.NewLocalStorage(cfg.StorageRoot)
+		store = localStore
 	case config.StorageModeSharedFilesystem:
 		sharedStore, err := storage.NewSharedFilesystemStorage(cfg.StorageRoot)
 		if err != nil {
@@ -444,6 +452,10 @@ func runMigrations(db *sql.DB) (resultErr error) {
 		return errors.Join(err, conn.Close())
 	}
 
+	if err := checkMigrationLineage(ctx, conn); err != nil {
+		return errors.Join(err, driver.Close())
+	}
+
 	migrator, err := migrate.NewWithDatabaseInstance(migrationSourceURL(absPath), "mysql", driver)
 	if err != nil {
 		return errors.Join(err, driver.Close())
@@ -459,6 +471,28 @@ func runMigrations(db *sql.DB) (resultErr error) {
 	}()
 
 	return applyMigrations(migrator)
+}
+
+// Historical installs and the squashed baseline both used version 1. Only
+// the squashed baseline has a blob ledger at version 1. Versions 2 through
+// 12 belong exclusively to the retired migration sequence.
+func checkMigrationLineage(ctx context.Context, conn *sql.Conn) error {
+	var version int
+	var dirty, hasLedger bool
+	err := conn.QueryRowContext(ctx, `SELECT version, dirty, EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND table_name = 'storage_blobs'
+	) FROM schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&version, &dirty, &hasLedger)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read migration lineage: %w", err)
+	}
+	if !dirty && ((version == 1 && !hasLedger) || (version >= 2 && version <= 12)) {
+		return fmt.Errorf("unsupported historical migration version %d: keep the original database and use the migration instructions in the storage lifecycle operations guide", version)
+	}
+	return nil
 }
 
 func applyMigrations(migrator migrationRunner) error {

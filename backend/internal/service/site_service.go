@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
 	"light-oss/backend/internal/repository"
@@ -64,10 +62,10 @@ func (s *SiteService) Create(ctx context.Context, input SiteInput) (*model.Site,
 		return createErr
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "domain_conflict", "domain is already bound to another site")
 		}
-		if isForeignKeyError(err) {
+		if errors.Is(err, repository.ErrForeignKey) {
 			return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 
@@ -89,7 +87,7 @@ func (s *SiteService) List(ctx context.Context) ([]model.Site, error) {
 func (s *SiteService) Get(ctx context.Context, id uint64) (*model.Site, error) {
 	site, err := s.siteRepo.FindByID(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperrors.New(http.StatusNotFound, "site_not_found", "site not found")
 		}
 
@@ -113,13 +111,13 @@ func (s *SiteService) Update(ctx context.Context, id uint64, input SiteInput) (*
 		return updateErr
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperrors.New(http.StatusNotFound, "site_not_found", "site not found")
 		}
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "domain_conflict", "domain is already bound to another site")
 		}
-		if isForeignKeyError(err) {
+		if errors.Is(err, repository.ErrForeignKey) {
 			return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 
@@ -136,13 +134,13 @@ func (s *SiteService) Delete(ctx context.Context, id uint64) error {
 			return deleteErr
 		}
 		if !deleted {
-			return gorm.ErrRecordNotFound
+			return repository.ErrNotFound
 		}
 
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return apperrors.New(http.StatusNotFound, "site_not_found", "site not found")
 		}
 
@@ -160,7 +158,7 @@ func (s *SiteService) FindByDomain(ctx context.Context, host string) (*model.Sit
 
 	site, err := s.siteRepo.FindByDomain(ctx, normalized)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, repository.ErrNotFound) {
 			return nil, nil
 		}
 

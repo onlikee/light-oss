@@ -26,8 +26,6 @@ type ObjectRepository struct {
 	db *gorm.DB
 }
 
-const objectKeyPrefixLikeClause = "object_key LIKE ? ESCAPE '!'"
-
 func NewObjectRepository(db *gorm.DB) *ObjectRepository {
 	return &ObjectRepository{db: db}
 }
@@ -73,7 +71,7 @@ func (r *ObjectRepository) Upsert(ctx context.Context, object *model.Object) (*m
 		}),
 	}).Create(object).Error
 	if err != nil {
-		return nil, err
+		return nil, writeError(r.db, err)
 	}
 
 	return r.FindActive(ctx, object.BucketName, object.ObjectKey)
@@ -84,7 +82,7 @@ func (r *ObjectRepository) Create(ctx context.Context, object *model.Object) (*m
 	object.CreatedAt = now
 	object.UpdatedAt = now
 	if err := r.db.WithContext(ctx).Create(object).Error; err != nil {
-		return nil, err
+		return nil, writeError(r.db, err)
 	}
 	return object, nil
 }
@@ -103,7 +101,7 @@ func (r *ObjectRepository) UpsertBatch(ctx context.Context, objects []model.Obje
 		objects[index].UpdatedAt = now
 	}
 
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "bucket_name"},
 			{Name: "object_key"},
@@ -120,20 +118,25 @@ func (r *ObjectRepository) UpsertBatch(ctx context.Context, objects []model.Obje
 			"updated_at",
 		}),
 	}).CreateInBatches(&objects, batchSize).Error
+	return writeError(r.db, err)
 }
 
 func (r *ObjectRepository) CreateBatch(ctx context.Context, objects []model.Object, batchSize int) error {
+	now := time.Now().UTC()
+	for index := range objects {
+		objects[index].CreatedAt = now
+		objects[index].UpdatedAt = now
+	}
+	return r.InsertBatch(ctx, objects, batchSize)
+}
+
+// InsertBatch preserves the supplied timestamps, including on recycle-bin restore.
+func (r *ObjectRepository) InsertBatch(ctx context.Context, objects []model.Object, batchSize int) error {
 	if len(objects) == 0 {
 		return nil
 	}
 	if batchSize <= 0 {
 		batchSize = 100
 	}
-
-	now := time.Now().UTC()
-	for index := range objects {
-		objects[index].CreatedAt = now
-		objects[index].UpdatedAt = now
-	}
-	return r.db.WithContext(ctx).CreateInBatches(&objects, batchSize).Error
+	return writeError(r.db, r.db.WithContext(ctx).CreateInBatches(&objects, batchSize).Error)
 }

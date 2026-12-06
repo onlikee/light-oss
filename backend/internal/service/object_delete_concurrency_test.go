@@ -135,7 +135,7 @@ func TestDeleteFolderDeletesLockedIDsWithoutDeletingLaterMetadata(t *testing.T) 
 		t.Fatal("expected folder rows to be selected with a FOR UPDATE clause")
 	}
 
-	remaining, err := objectRepo.ListActiveByPrefixOrdered(context.Background(), "bucket", "docs/")
+	remaining, err := objectRepo.ListArchiveEntries(context.Background(), "bucket", "docs/", 2)
 	if err != nil {
 		t.Fatalf("list remaining objects: %v", err)
 	}

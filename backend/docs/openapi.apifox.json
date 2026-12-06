@@ -1808,7 +1808,7 @@
         "tags": ["Folders"],
         "operationId": "downloadFolderArchive",
         "summary": "Download a folder as a ZIP archive",
-        "description": "Streams a ZIP archive for the requested non-root folder path. The archive keeps the current folder name as the top-level directory, includes nested files, preserves empty subfolders created by the folder marker object, and excludes the internal .light-oss-folder marker file.",
+        "description": "Streams a ZIP archive for the requested non-root folder path. The archive keeps the current folder name as the top-level directory, includes nested files, preserves empty subfolders created by the folder marker object, and excludes the internal .light-oss-folder marker file. One query selects the members, and all selected file versions are opened before any ZIP bytes are sent. Overwrites, permanent deletions and new members during the transfer do not change the admitted archive.",
         "security": [
           {
             "bearerAuth": []
@@ -1887,6 +1887,36 @@
               }
             }
           },
+          "409": {
+            "description": "A selected object version was retired before ZIP data was sent. Retry the download. Error code: folder_archive_changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
+          "413": {
+            "description": "The folder exceeds the configured entry limit, including folder markers. Select a subfolder or increase the limit. Error code: folder_archive_too_large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestIDHeader"
+              }
+            }
+          },
           "429": {
             "description": "A request rate limit was exceeded. Error code: rate_limited.",
             "content": {
@@ -1918,7 +1948,7 @@
             }
           },
           "503": {
-            "description": "The shared rate-limit backend is unavailable. Error code: rate_limit_unavailable.",
+            "description": "Archive capacity is busy on this instance (folder_archive_busy), or the shared rate-limit backend is unavailable (rate_limit_unavailable). Retry later.",
             "content": {
               "application/json": {
                 "schema": {

@@ -10,6 +10,7 @@ import (
 
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (RecycleBinFailedItem, error) {
@@ -22,7 +23,7 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 
 		item, err := recycleRepo.Find(ctx, itemID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return apperrors.New(http.StatusNotFound, "recycle_bin_item_not_found", "recycle bin item not found")
 			}
 
@@ -45,28 +46,14 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 			return apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 
-		restoreTargets := make([]model.RecycleBinObject, 0, len(groupItems))
 		restoreKeys := make([]string, 0, len(groupItems))
-		for _, groupItem := range groupItems {
-			if shouldSkipRecycleBinRestoreItem(groupItem) {
+		restoredObjects := make([]model.Object, 0, len(groupItems))
+		updatedAt := time.Now().UTC()
+		for _, restoreTarget := range groupItems {
+			if shouldSkipRecycleBinRestoreItem(restoreTarget) {
 				continue
 			}
-
-			restoreTargets = append(restoreTargets, groupItem)
-			restoreKeys = append(restoreKeys, groupItem.ObjectKey)
-		}
-
-		existingKeys, err := objectRepo.ListExistingActiveKeys(ctx, item.BucketName, restoreKeys)
-		if err != nil {
-			return apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
-		}
-		if len(existingKeys) > 0 {
-			return apperrors.New(http.StatusConflict, "object_exists", "object already exists")
-		}
-
-		restoredObjects := make([]model.Object, 0, len(restoreTargets))
-		updatedAt := time.Now().UTC()
-		for _, restoreTarget := range restoreTargets {
+			restoreKeys = append(restoreKeys, restoreTarget.ObjectKey)
 			restoredObjects = append(restoredObjects, model.Object{
 				BucketName:       restoreTarget.BucketName,
 				ObjectKey:        restoreTarget.ObjectKey,
@@ -82,12 +69,23 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 			})
 		}
 
+		for start := 0; start < len(restoreKeys); start += metadataWriteBatchSize {
+			end := min(start+metadataWriteBatchSize, len(restoreKeys))
+			existingKeys, err := objectRepo.ListExistingActiveKeys(ctx, item.BucketName, restoreKeys[start:end])
+			if err != nil {
+				return apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", err)
+			}
+			if len(existingKeys) > 0 {
+				return apperrors.New(http.StatusConflict, "object_exists", "object already exists")
+			}
+		}
+
 		if len(restoredObjects) > 0 {
-			if err := tx.WithContext(ctx).Create(&restoredObjects).Error; err != nil {
-				if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+			if err := objectRepo.InsertBatch(ctx, restoredObjects, metadataWriteBatchSize); err != nil {
+				if errors.Is(err, repository.ErrDuplicate) {
 					return apperrors.New(http.StatusConflict, "object_exists", "object already exists")
 				}
-				if isForeignKeyError(err) {
+				if errors.Is(err, repository.ErrForeignKey) {
 					return apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 				}
 
@@ -95,7 +93,7 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 			}
 		}
 
-		deleted, err := recycleRepo.HardDeleteByIDs(ctx, recycleBinObjectIDs(groupItems))
+		deleted, err := deleteObjectIDsInBatches(ctx, recycleBinObjectIDs(groupItems), recycleRepo.HardDeleteByIDs)
 		if err != nil {
 			return apperrors.Wrap(http.StatusInternalServerError, "recycle_bin_restore_failed", "failed to remove recycle bin item", err)
 		}
@@ -111,12 +109,12 @@ func (s *RecycleBinService) restoreObject(ctx context.Context, itemID uint64) (R
 func (s *RecycleBinService) deleteObject(ctx context.Context, itemID uint64) (RecycleBinFailedItem, error) {
 	failedItem := RecycleBinFailedItem{ID: itemID}
 
-	err := s.blobs.Publish(ctx, nil, func(tx *gorm.DB) ([]string, error) {
-		recycleRepo := s.recycleRepo.WithDB(tx)
+	err := s.blobs.Publish(ctx, nil, func(tx repository.PublishMetadata) ([]string, error) {
+		recycleRepo := tx.RecycleBin
 
 		item, err := recycleRepo.Find(ctx, itemID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, repository.ErrNotFound) {
 				return nil, apperrors.New(http.StatusNotFound, "recycle_bin_item_not_found", "recycle bin item not found")
 			}
 
@@ -131,7 +129,7 @@ func (s *RecycleBinService) deleteObject(ctx context.Context, itemID uint64) (Re
 		}
 		storagePaths := recycleBinObjectStoragePaths(groupItems)
 
-		deleted, err := recycleRepo.HardDeleteByIDs(ctx, recycleBinObjectIDs(groupItems))
+		deleted, err := deleteObjectIDsInBatches(ctx, recycleBinObjectIDs(groupItems), recycleRepo.HardDeleteByIDs)
 		if err != nil {
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "recycle_bin_delete_failed", "failed to delete recycle bin item", err)
 		}
@@ -143,6 +141,20 @@ func (s *RecycleBinService) deleteObject(ctx context.Context, itemID uint64) (Re
 	})
 
 	return failedItem, err
+}
+
+// The caller owns a transaction spanning every batch and its associated metadata changes.
+func deleteObjectIDsInBatches(ctx context.Context, ids []uint64, deleteBatch func(context.Context, []uint64) (int64, error)) (int64, error) {
+	var deleted int64
+	for start := 0; start < len(ids); start += metadataWriteBatchSize {
+		end := min(start+metadataWriteBatchSize, len(ids))
+		rows, err := deleteBatch(ctx, ids[start:end])
+		if err != nil {
+			return 0, err
+		}
+		deleted += rows
+	}
+	return deleted, nil
 }
 
 func validateRecycleBinItemIDs(itemIDs []uint64) ([]uint64, error) {

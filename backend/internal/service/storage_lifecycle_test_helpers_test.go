@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -116,44 +115,34 @@ func (s *fakeBlobStore) Delete(path string) error {
 	return nil
 }
 
-func (s *fakeBlobStore) Stat(path string) (os.FileInfo, error) {
+func (s *fakeBlobStore) Inspect(ctx context.Context, path string) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data, ok := s.files[path]
-	if !ok {
-		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrNotExist}
-	}
-	return fakeBlobFileInfo{name: path, size: int64(len(data))}, nil
+	return int64(len(data)), ok, ctx.Err()
 }
 
 func (s *fakeBlobStore) Identity(context.Context) (string, error) {
 	return s.identity, nil
 }
 
-func (s *fakeBlobStore) WalkManaged(ctx context.Context) ([]storage.ManagedFileInfo, error) {
+func (s *fakeBlobStore) VisitManaged(ctx context.Context, pageSize int, visit func([]storage.ManagedObject) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	paths := make([]string, 0, len(s.files))
-	for path := range s.files {
+	var files []storage.ManagedObject
+	for path, data := range s.files {
 		if strings.HasPrefix(path, "objects/") || strings.HasPrefix(path, "staging/") {
-			paths = append(paths, path)
+			files = append(files, storage.ManagedObject{Key: path, Size: int64(len(data))})
 		}
 	}
-	sort.Strings(paths)
-
-	files := make([]storage.ManagedFileInfo, 0, len(paths))
-	for _, path := range paths {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	s.mu.Unlock()
+	for len(files) > 0 {
+		n := min(len(files), pageSize)
+		if err := visit(files[:n]); err != nil {
+			return err
 		}
-		files = append(files, storage.ManagedFileInfo{
-			RelativePath: path,
-			Size:         int64(len(s.files[path])),
-			ModifiedAt:   time.Unix(0, 0).UTC(),
-		})
+		files = files[n:]
 	}
-	return files, nil
+	return ctx.Err()
 }
 
 func (s *fakeBlobStore) put(path string, data []byte) {
@@ -174,18 +163,6 @@ func (s *fakeBlobStore) fileCount() int {
 	defer s.mu.Unlock()
 	return len(s.files)
 }
-
-type fakeBlobFileInfo struct {
-	name string
-	size int64
-}
-
-func (i fakeBlobFileInfo) Name() string       { return i.name }
-func (i fakeBlobFileInfo) Size() int64        { return i.size }
-func (i fakeBlobFileInfo) Mode() os.FileMode  { return 0 }
-func (i fakeBlobFileInfo) ModTime() time.Time { return time.Unix(0, 0).UTC() }
-func (i fakeBlobFileInfo) IsDir() bool        { return false }
-func (i fakeBlobFileInfo) Sys() any           { return nil }
 
 func newStorageLifecycleTestDB(t *testing.T, maxBytes uint64) (*gorm.DB, *repository.StorageBlobRepository) {
 	t.Helper()

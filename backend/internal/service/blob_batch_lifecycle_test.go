@@ -16,7 +16,7 @@ import (
 func TestBlobLifecycleStageKnownBatchReservesAndPublishesAsOneUnit(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	staged, err := lifecycle.StageKnownBatch(context.Background(), []BlobBatchInput{
 		{
@@ -58,7 +58,7 @@ func TestBlobLifecycleStageKnownBatchReservesAndPublishesAsOneUnit(t *testing.T)
 func TestBlobLifecycleStageKnownBatchSizeMismatchCompensatesEveryBlob(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	_, err := lifecycle.StageKnownBatch(context.Background(), []BlobBatchInput{
 		{
@@ -95,7 +95,7 @@ func TestBlobLifecycleStageKnownBatchSizeMismatchCompensatesEveryBlob(t *testing
 func TestBlobLifecycleStageKnownBatchOpenFailureCompensatesPreparedRows(t *testing.T) {
 	db, blobRepo := newStorageLifecycleTestDB(t, 100)
 	store := newFakeBlobStore()
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 	openErr := errors.New("open failed")
 
 	_, err := lifecycle.StageKnownBatch(context.Background(), []BlobBatchInput{
@@ -135,7 +135,7 @@ func TestBlobLifecycleStageKnownBatchCleanupFailureKeepsOnlyFailedReservation(t 
 	store.stageErr = stageErr
 	store.deleteErr = deleteErr
 	store.deleteFailures = 1
-	lifecycle := NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 4)
+	lifecycle := NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 4)
 
 	_, err := lifecycle.StageKnownBatch(context.Background(), []BlobBatchInput{
 		{

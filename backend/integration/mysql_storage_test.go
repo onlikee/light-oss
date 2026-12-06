@@ -36,7 +36,7 @@ import (
 
 const (
 	mysqlTestDSNEnvironment = "MYSQL_TEST_DSN"
-	latestMigrationVersion  = 1
+	latestMigrationVersion  = 14
 )
 
 func TestMySQLMigrationsUpDownUp(t *testing.T) {
@@ -412,74 +412,93 @@ func TestMySQLSharedRateLimitHasGlobalCapacityAndExpiry(t *testing.T) {
 	}
 }
 
-func TestMySQLStorageBlobMigrationBackfillsSharedReferences(t *testing.T) {
+func TestMySQLObjectKeyMigrationPreservesExistingData(t *testing.T) {
 	dsn := newIsolatedMySQLDatabase(t)
 	migrator := newMigrator(t, dsn)
-	if err := migrator.Steps(6); err != nil {
-		t.Fatalf("migrate through version 6: %v", err)
+	if err := migrator.Migrate(1); err != nil {
+		t.Fatalf("apply the v1 baseline: %v", err)
 	}
 
 	db := openGorm(t, dsn)
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := db.Create(&model.Bucket{Name: "backfill", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
-		t.Fatalf("create bucket: %v", err)
+	if err := db.Create(&model.Bucket{Name: "upgrade"}).Error; err != nil {
+		t.Fatalf("seed bucket: %v", err)
 	}
-	sharedPath := "objects/shared-backfill.bin"
-	if err := db.Create(&model.Object{
-		BucketName:       "backfill",
-		ObjectKey:        "active.txt",
-		OriginalFilename: "active.txt",
-		StoragePath:      sharedPath,
+	original := model.Object{
+		BucketName:       "upgrade",
+		ObjectKey:        "Docs/Résumé.txt",
+		OriginalFilename: "Résumé.txt",
+		StoragePath:      "objects/original",
 		Size:             7,
 		ContentType:      "text/plain",
-		ETag:             "active-etag",
+		ETag:             "original",
 		Visibility:       model.VisibilityPrivate,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}).Error; err != nil {
-		t.Fatalf("create active object: %v", err)
 	}
-	if err := db.Omit("DeleteGroupID").Create(&model.RecycleBinObject{
-		BucketName:       "backfill",
-		ObjectKey:        "deleted.txt",
-		OriginalFilename: "deleted.txt",
-		StoragePath:      sharedPath,
-		Size:             7,
-		ContentType:      "text/plain",
-		ETag:             "deleted-etag",
-		Visibility:       model.VisibilityPrivate,
-		CreatedAt:        now,
-		DeletedAt:        now,
-	}).Error; err != nil {
-		t.Fatalf("create recycle-bin object: %v", err)
+	if err := db.Create(&original).Error; err != nil {
+		t.Fatalf("seed v1 object: %v", err)
 	}
 
-	if err := migrator.Steps(1); err != nil {
-		t.Fatalf("migrate to version 7: %v", err)
+	keyCollation := func() string {
+		t.Helper()
+		var collation string
+		err := db.Raw(`SELECT COLLATION_NAME FROM information_schema.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'objects' AND COLUMN_NAME = 'object_key'`).
+			Row().Scan(&collation)
+		if err != nil {
+			t.Fatalf("read object-key collation: %v", err)
+		}
+		return collation
 	}
-	var blob model.StorageBlob
-	if err := db.Select("id", "storage_path", "size", "ref_count", "status", "created_at", "updated_at").
-		Where("storage_path = ?", sharedPath).
-		First(&blob).Error; err != nil {
-		t.Fatalf("load backfilled blob: %v", err)
+	assertStored := func(want model.Object) {
+		t.Helper()
+		var got model.Object
+		if err := db.First(&got, want.ID).Error; err != nil {
+			t.Fatalf("read object %d: %v", want.ID, err)
+		}
+		if got.ObjectKey != want.ObjectKey || got.StoragePath != want.StoragePath || got.ETag != want.ETag {
+			t.Fatalf("object %d changed across migration: got key=%q path=%q etag=%q",
+				want.ID, got.ObjectKey, got.StoragePath, got.ETag)
+		}
 	}
-	if blob.Status != model.StorageBlobStatusActive || blob.Size != 7 || blob.RefCount != 2 {
-		t.Fatalf("backfilled blob = %+v, want active size=7 ref_count=2", blob)
+
+	originalCollation := keyCollation()
+	if err := migrator.Migrate(13); err != nil {
+		t.Fatalf("upgrade populated v1 database: %v", err)
 	}
-	var quota struct {
-		UsedBytes     uint64
-		ReservedBytes uint64
-		ReconciledAt  *time.Time
+	if got := keyCollation(); got != "utf8mb4_0900_bin" {
+		t.Fatalf("upgraded object-key collation = %q", got)
 	}
-	if err := db.Raw(`
-		SELECT used_bytes, reserved_bytes, reconciled_at
-		FROM system_storage_quotas
-		WHERE id = 1`).Scan(&quota).Error; err != nil {
-		t.Fatalf("load backfilled quota: %v", err)
+	assertStored(original)
+
+	if err := migrator.Migrate(1); err != nil {
+		t.Fatalf("roll back compatible data: %v", err)
 	}
-	if quota.UsedBytes != 7 || quota.ReservedBytes != 0 || quota.ReconciledAt != nil {
-		t.Fatalf("backfilled quota = %+v, want used=7 reserved=0 unreconciled", quota)
+	if got := keyCollation(); got != originalCollation {
+		t.Fatalf("rolled-back object-key collation = %q, want %q", got, originalCollation)
 	}
+	assertStored(original)
+
+	if err := migrator.Migrate(13); err != nil {
+		t.Fatalf("reapply object-key migration: %v", err)
+	}
+	variant := original
+	variant.ID = 0
+	variant.ObjectKey = "docs/resume.txt"
+	variant.StoragePath = "objects/variant"
+	variant.ETag = "variant"
+	if err := db.Create(&variant).Error; err != nil {
+		t.Fatalf("create case- and accent-distinct key: %v", err)
+	}
+	if err := migrator.Migrate(1); err == nil {
+		t.Fatal("rollback succeeded despite keys that collide under the original collation")
+	}
+	if version, dirty, err := migrator.Version(); err != nil || version != 1 || !dirty {
+		t.Fatalf("failed rollback marker = %d, dirty=%t, err=%v; want dirty v1", version, dirty, err)
+	}
+	if got := keyCollation(); got != "utf8mb4_0900_bin" {
+		t.Fatalf("failed rollback changed object-key collation to %q", got)
+	}
+	assertStored(original)
+	assertStored(variant)
 }
 
 func TestMySQLStorageReconciliationAdvisoryLockSerializesInstances(t *testing.T) {
@@ -899,7 +918,7 @@ func newSharedFilesystemServiceGraph(t *testing.T, db *gorm.DB, root string) *sh
 	objectRepo := repository.NewObjectRepository(db)
 	recycleRepo := repository.NewRecycleBinRepository(db)
 	blobRepo := repository.NewStorageBlobRepository(db)
-	lifecycle := service.NewBlobLifecycleService(zap.NewNop(), db, store, blobRepo, 1024)
+	lifecycle := service.NewBlobLifecycleService(zap.NewNop(), store, blobRepo, 1024)
 
 	return &sharedFilesystemServiceGraph{
 		db:        db,

@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/pkg/requestid"
 	"light-oss/backend/internal/pkg/response"
 	"light-oss/backend/internal/service"
 )
@@ -118,11 +119,20 @@ func (h *apiHandler) downloadFolderArchive(c *gin.Context) {
 		return
 	}
 
+	defer archive.Close()
 	setFolderArchiveHeaders(c, archive.Filename)
-	c.Status(http.StatusOK)
+	if err := archive.StreamTo(archiveResponseWriter{c.Writer}); err != nil {
+		if !c.Writer.Written() {
+			c.Header("Content-Type", "")
+			c.Header("Content-Disposition", "")
+			response.Error(c, err)
+			return
+		}
 
-	if err := archive.StreamTo(c.Writer); err != nil {
-		h.logger.Error("stream folder archive", zap.Error(err))
+		// Once the ZIP has started, only aborting the HTTP transfer can tell
+		// clients that the download failed.
+		h.logger.Error("stream folder archive", zap.String("request_id", requestid.Get(c.Request.Context())), zap.Error(err))
+		panic(http.ErrAbortHandler)
 	}
 }
 

@@ -63,7 +63,7 @@ func (r *SiteRepository) Create(ctx context.Context, site *model.Site, domains [
 		UpdatedAt:     site.UpdatedAt,
 	}
 	if err := r.db.WithContext(ctx).Create(&record).Error; err != nil {
-		return nil, err
+		return nil, writeError(r.db, err)
 	}
 	site.ID = record.ID
 
@@ -128,7 +128,7 @@ func (r *SiteRepository) Update(ctx context.Context, site *model.Site, domains [
 
 	result := r.db.WithContext(ctx).Model(&model.Site{}).Where("id = ?", site.ID).Updates(updates)
 	if result.Error != nil {
-		return nil, result.Error
+		return nil, writeError(r.db, result.Error)
 	}
 	if result.RowsAffected == 0 {
 		return nil, gorm.ErrRecordNotFound
@@ -186,5 +186,5 @@ func (r *SiteRepository) replaceDomains(ctx context.Context, siteID uint64, doma
 		})
 	}
 
-	return r.db.WithContext(ctx).Create(&items).Error
+	return writeError(r.db, r.db.WithContext(ctx).Create(&items).Error)
 }

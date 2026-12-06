@@ -8,10 +8,9 @@ import (
 	"path"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"light-oss/backend/internal/model"
 	apperrors "light-oss/backend/internal/pkg/errors"
+	"light-oss/backend/internal/repository"
 )
 
 type PublishSiteFileInput struct {
@@ -85,19 +84,19 @@ func (s *SitePublishService) PublishFile(
 	}
 
 	var createdSite *model.Site
-	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx *gorm.DB) ([]string, error) {
-		objectRepo := s.objectRepo.WithDB(tx)
-		siteRepo := s.siteRepo.WithDB(tx)
+	err = s.blobs.Publish(ctx, []*StagedBlob{staged}, func(tx repository.PublishMetadata) ([]string, error) {
+		objectRepo := tx.Objects
+		siteRepo := tx.Sites
 		releasedPaths := make([]string, 0, 1)
 		existingObject, findErr := objectRepo.FindActiveForUpdate(ctx, input.BucketName, object.ObjectKey)
 		if findErr == nil {
 			releasedPaths = append(releasedPaths, existingObject.StoragePath)
-		} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
+		} else if !errors.Is(findErr, repository.ErrNotFound) {
 			return nil, apperrors.Wrap(http.StatusInternalServerError, "object_lookup_failed", "failed to look up object", findErr)
 		}
 
 		if _, err := objectRepo.Upsert(ctx, object); err != nil {
-			if isForeignKeyError(err) {
+			if errors.Is(err, repository.ErrForeignKey) {
 				return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 			}
 
@@ -112,10 +111,10 @@ func (s *SitePublishService) PublishFile(
 		return releasedPaths, nil
 	})
 	if err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateError(err) {
+		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, apperrors.New(http.StatusConflict, "domain_conflict", "domain is already bound to another site")
 		}
-		if isForeignKeyError(err) {
+		if errors.Is(err, repository.ErrForeignKey) {
 			return nil, apperrors.New(http.StatusNotFound, "bucket_not_found", "bucket not found")
 		}
 

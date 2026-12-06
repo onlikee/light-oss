@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"gorm.io/gorm/clause"
 
@@ -18,6 +19,20 @@ func (r *ObjectRepository) FindActive(ctx context.Context, bucketName string, ob
 	}
 
 	return &object, nil
+}
+
+// FindActiveForRead holds the selected version against concurrent writes until
+// the caller's transaction ends. Use it when opening an immutable blob handle.
+func (r *ObjectRepository) FindActiveForRead(ctx context.Context, bucketName, objectKey string) (*model.Object, error) {
+	db := r.db.WithContext(ctx)
+	if db.Dialector.Name() == "sqlite" {
+		// SQLite ignores FOR SHARE. Reserve the writer slot before reading the
+		// snapshot, including in WAL mode. No rows or triggers are touched.
+		if err := db.Exec("UPDATE objects SET id = id WHERE 0").Error; err != nil {
+			return nil, err
+		}
+	}
+	return r.WithDB(db.Clauses(clause.Locking{Strength: "SHARE"})).FindActive(ctx, bucketName, objectKey)
 }
 
 func (r *ObjectRepository) FindActiveForUpdate(ctx context.Context, bucketName string, objectKey string) (*model.Object, error) {
@@ -101,17 +116,17 @@ func (r *ObjectRepository) ListActive(ctx context.Context, params ListObjectsPar
 	return objects, err
 }
 
-func (r *ObjectRepository) ListActiveByPrefixOrdered(ctx context.Context, bucketName string, prefix string) ([]model.Object, error) {
+// ListArchiveEntries selects one consistent manifest and bounds the metadata
+// retained by a download, including directory markers.
+func (r *ObjectRepository) ListArchiveEntries(ctx context.Context, bucketName, prefix string, limit int) ([]model.Object, error) {
+	if limit <= 0 {
+		return nil, errors.New("archive manifest limit must be positive")
+	}
 	var objects []model.Object
-
-	query := r.db.WithContext(ctx).
-		Where("bucket_name = ?", bucketName)
-
-	query = applyObjectKeyPrefixFilter(query, prefix)
-
-	err := query.
-		Order("object_key ASC").
-		Find(&objects).Error
+	query := r.db.WithContext(ctx).Model(&model.Object{}).Where("bucket_name = ?", bucketName)
+	err := applyObjectKeyPrefixFilter(query, prefix).
+		Select("bucket_name", "object_key", "storage_path", "size", "updated_at").
+		Order("object_key ASC").Limit(limit).Find(&objects).Error
 	return objects, err
 }
 
@@ -203,8 +218,8 @@ func (r *ObjectRepository) ExistsActiveWithPrefixExceptKey(ctx context.Context, 
 
 	query := r.db.WithContext(ctx).
 		Model(&model.Object{}).
-		Where("bucket_name = ?", bucketName).
-		Where(objectKeyPrefixLikeClause, likePrefixPattern(prefix))
+		Where("bucket_name = ?", bucketName)
+	query = applyObjectKeyPrefixFilter(query, prefix)
 
 	if excludedKey != "" {
 		query = query.Where("object_key <> ?", excludedKey)

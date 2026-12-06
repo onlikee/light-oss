@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -149,9 +148,9 @@ func TestStorageReconcilerRetainsIdentityAfterPartialOrphanRegistration(t *testi
 	setCleanupTestQuota(t, db, 0, 0)
 	store := &managedFilesReconciliationStore{
 		identity: "44444444-4444-4444-8444-444444444444",
-		files: []storage.ManagedFileInfo{
-			{RelativePath: "objects/first-orphan.bin", Size: 3},
-			{RelativePath: "objects/invalid-orphan.bin", Size: -1},
+		files: []storage.ManagedObject{
+			{Key: "objects/first-orphan.bin", Size: 3},
+			{Key: "objects/invalid-orphan.bin", Size: -1},
 		},
 	}
 	reconciler := NewStorageReconciler(zap.NewNop(), store, blobRepo, time.Hour)
@@ -167,7 +166,7 @@ func TestStorageReconcilerRetainsIdentityAfterPartialOrphanRegistration(t *testi
 	if quota.StorageID == nil || *quota.StorageID != store.identity || quota.UsedBytes != 3 {
 		t.Fatalf("quota after partial reconciliation = %+v", quota)
 	}
-	orphan, err := blobRepo.FindByStoragePath(context.Background(), store.files[0].RelativePath)
+	orphan, err := blobRepo.FindByStoragePath(context.Background(), store.files[0].Key)
 	if err != nil {
 		t.Fatalf("find first registered orphan: %v", err)
 	}
@@ -486,31 +485,41 @@ type failingReconciliationStore struct {
 	statErr error
 }
 
-func (s *failingReconciliationStore) Stat(string) (os.FileInfo, error) {
-	return nil, s.statErr
+func (s *failingReconciliationStore) Inspect(context.Context, string) (int64, bool, error) {
+	return 0, false, s.statErr
 }
 
 func (s *failingReconciliationStore) Identity(context.Context) (string, error) {
 	return "11111111-1111-4111-8111-111111111111", nil
 }
 
-func (s *failingReconciliationStore) WalkManaged(context.Context) ([]storage.ManagedFileInfo, error) {
-	return nil, nil
+func (s *failingReconciliationStore) VisitManaged(context.Context, int, func([]storage.ManagedObject) error) error {
+	return nil
 }
 
 type managedFilesReconciliationStore struct {
 	identity string
-	files    []storage.ManagedFileInfo
+	files    []storage.ManagedObject
 }
 
 func (s *managedFilesReconciliationStore) Identity(context.Context) (string, error) {
 	return s.identity, nil
 }
 
-func (s *managedFilesReconciliationStore) Stat(string) (os.FileInfo, error) {
-	return nil, os.ErrNotExist
+func (s *managedFilesReconciliationStore) Inspect(ctx context.Context, key string) (int64, bool, error) {
+	for _, object := range s.files {
+		if object.Key == key {
+			return object.Size, true, ctx.Err()
+		}
+	}
+	return 0, false, ctx.Err()
 }
 
-func (s *managedFilesReconciliationStore) WalkManaged(context.Context) ([]storage.ManagedFileInfo, error) {
-	return s.files, nil
+func (s *managedFilesReconciliationStore) VisitManaged(ctx context.Context, pageSize int, visit func([]storage.ManagedObject) error) error {
+	for offset := 0; offset < len(s.files); offset += pageSize {
+		if err := visit(s.files[offset:min(offset+pageSize, len(s.files))]); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }

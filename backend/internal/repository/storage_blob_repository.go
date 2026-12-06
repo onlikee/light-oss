@@ -20,8 +20,10 @@ const (
 )
 
 type StorageBlobActivation struct {
-	ID         string
-	ActualSize uint64
+	StoragePath string
+	StagingPath string
+	ID          string
+	ActualSize  uint64
 }
 
 type StorageBlobRepository struct {
@@ -211,21 +213,13 @@ func (r *StorageBlobRepository) ManagedPathExists(ctx context.Context, managedPa
 	var count int64
 	if err := r.db.WithContext(ctx).
 		Model(&model.StorageBlob{}).
-		Where("storage_path = ? OR staging_path = ?", managedPath, managedPath).
+		Where("(storage_path = ? AND HEX(storage_path) = HEX(?)) OR (staging_path = ? AND HEX(staging_path) = HEX(?))",
+			managedPath, managedPath, managedPath, managedPath).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
 
 	return count > 0, nil
-}
-
-func (r *StorageBlobRepository) ListAll(ctx context.Context) ([]model.StorageBlob, error) {
-	var blobs []model.StorageBlob
-	if err := r.db.WithContext(ctx).Order("storage_path ASC").Find(&blobs).Error; err != nil {
-		return nil, err
-	}
-
-	return blobs, nil
 }
 
 func countStoragePaths(paths []string) map[string]uint64 {

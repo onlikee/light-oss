@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -22,20 +21,64 @@ type StoredFile struct {
 }
 
 type LocalStorage struct {
-	root string
-}
-
-type ManagedFileInfo struct {
-	RelativePath string
-	Size         int64
-	ModifiedAt   time.Time
+	root          string
+	syncDirectory func(string) error
 }
 
 const readinessProbePrefix = ".readiness-"
 const storageIdentityFilename = ".storage-id"
 
 func NewLocalStorage(root string) *LocalStorage {
-	return &LocalStorage{root: root}
+	return &LocalStorage{root: filepath.Clean(root), syncDirectory: syncDirectory}
+}
+
+// EnsureRoot provisions the configured local storage root before it can be
+// bound to the database. Shared filesystem mounts are provisioned externally.
+func (s *LocalStorage) EnsureRoot() error {
+	root, err := filepath.Abs(s.root)
+	if err != nil {
+		return err
+	}
+	return s.ensureRootDirectory(root)
+}
+
+func (s *LocalStorage) ensureRootDirectory(dir string) error {
+	parent := filepath.Dir(dir)
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return fmt.Errorf("storage root component is not a directory: %s", dir)
+		}
+	case os.IsNotExist(err) && dir != parent:
+		// Persist each newly created component before creating descendants.
+		// If interrupted here, a later run syncs the visible component's
+		// parent even when it no longer needs to mkdir that component.
+		if err := s.ensureRootDirectory(parent); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			if !os.IsExist(err) {
+				return err
+			}
+			// Another initializer created this component concurrently.
+			info, err := os.Stat(dir)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("storage root component is not a directory: %s", dir)
+			}
+		}
+	default:
+		return err
+	}
+	if dir != parent {
+		if err := s.syncDirectory(parent); err != nil {
+			return fmt.Errorf("sync storage root parent %s: %w", parent, err)
+		}
+	}
+	return nil
 }
 
 func (s *LocalStorage) Stage(
@@ -128,20 +171,51 @@ func (s *LocalStorage) Commit(stagingPath string, finalPath string) error {
 
 	stagingAbsPath := filepath.Join(s.root, filepath.FromSlash(stagingPath))
 	finalAbsPath := filepath.Join(s.root, filepath.FromSlash(finalPath))
-	if _, err := os.Stat(finalAbsPath); err == nil {
-		if removeErr := os.Remove(stagingAbsPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			return removeErr
+	if stagingAbsPath == finalAbsPath {
+		return fmt.Errorf("staging and final paths must differ")
+	}
+	info, err := os.Stat(finalAbsPath)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("final path is not a regular file: %s", finalAbsPath)
 		}
-		return nil
-	} else if !os.IsNotExist(err) {
+		if err := os.Remove(stagingAbsPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	case os.IsNotExist(err):
+		if err := os.MkdirAll(filepath.Dir(finalAbsPath), 0o755); err != nil {
+			return err
+		}
+		if err := moveStagedFile(stagingAbsPath, finalAbsPath); err != nil {
+			// Another instance may already have committed this staging file.
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if info, statErr := os.Stat(finalAbsPath); statErr != nil || !info.Mode().IsRegular() {
+				return err
+			}
+		}
+	default:
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(finalAbsPath), 0o755); err != nil {
-		return err
+	// Stage synced the file. The rename and newly created shard directories
+	// have their own directory entries, which must reach storage before the
+	// caller commits metadata. Repeat these syncs on an idempotent retry.
+	for relativeDir := filepath.Dir(filepath.FromSlash(finalPath)); ; relativeDir = filepath.Dir(relativeDir) {
+		dir := filepath.Join(s.root, relativeDir)
+		if err := s.syncDirectory(dir); err != nil {
+			return fmt.Errorf("sync published object directory %s: %w", dir, err)
+		}
+		if relativeDir == "." {
+			break
+		}
 	}
-
-	return os.Rename(stagingAbsPath, finalAbsPath)
+	if filepath.Dir(stagingAbsPath) != filepath.Dir(finalAbsPath) {
+		return s.syncAfterRemoval(stagingPath)
+	}
+	return nil
 }
 
 func (s *LocalStorage) Open(relativePath string) (io.ReadCloser, error) {
@@ -161,8 +235,23 @@ func (s *LocalStorage) Delete(relativePath string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	return s.syncAfterRemoval(relativePath)
+}
 
-	return nil
+// Even ENOENT can follow an unlink that was visible but not yet durable.
+// Persist the remaining directory chain so a removed/replaced shard cannot
+// reappear after the cleanup worker has released the ledger and quota.
+func (s *LocalStorage) syncAfterRemoval(relativePath string) error {
+	for dir := filepath.Dir(filepath.FromSlash(relativePath)); ; dir = filepath.Dir(dir) {
+		path := filepath.Join(s.root, dir)
+		err := s.syncDirectory(path)
+		if err != nil && (dir == "." || !os.IsNotExist(err)) {
+			return fmt.Errorf("sync directory after removal %s: %w", path, err)
+		}
+		if dir == "." {
+			return nil
+		}
+	}
 }
 
 func (s *LocalStorage) Stat(relativePath string) (os.FileInfo, error) {
@@ -240,92 +329,46 @@ func (s *LocalStorage) Identity(ctx context.Context) (string, error) {
 		if _, err := uuid.Parse(identity); err != nil {
 			return "", fmt.Errorf("storage identity is invalid: %w", err)
 		}
-		return identity, nil
+		// A concurrent initializer may have published the name just before
+		// reading it here, or lost power before syncing the root directory.
+		if err := s.syncDirectory(s.root); err != nil {
+			return "", fmt.Errorf("sync storage identity directory: %w", err)
+		}
+		return identity, ctx.Err()
 	}
 
 	identity, err := readIdentity()
-	if err == nil {
-		return identity, ctx.Err()
-	}
 	if !os.IsNotExist(err) {
-		return "", err
+		return identity, err
 	}
 
-	identity = uuid.NewString()
-	file, err := os.OpenFile(identityPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if os.IsExist(err) {
-		return readIdentity()
-	}
+	// The final name must never expose an empty or partial UUID. Publish a
+	// complete candidate without replacement, and always read the winner.
+	file, err := os.CreateTemp(s.root, ".storage-id-*")
 	if err != nil {
 		return "", err
 	}
-	removeIdentity := true
-	defer func() {
+	defer func() { _ = os.Remove(file.Name()) }()
+	if _, err := io.WriteString(file, uuid.NewString()+"\n"); err != nil {
 		_ = file.Close()
-		if removeIdentity {
-			_ = os.Remove(identityPath)
-		}
-	}()
-	if _, err := io.WriteString(file, identity+"\n"); err != nil {
 		return "", err
 	}
 	if err := file.Sync(); err != nil {
+		_ = file.Close()
 		return "", err
 	}
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	removeIdentity = false
-	return identity, ctx.Err()
-}
-
-func (s *LocalStorage) WalkManaged(ctx context.Context) ([]ManagedFileInfo, error) {
-	files := make([]ManagedFileInfo, 0)
-	for _, namespace := range []string{"objects", "staging"} {
-		namespaceRoot := filepath.Join(s.root, namespace)
-		err := filepath.WalkDir(namespaceRoot, func(path string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				if os.IsNotExist(walkErr) && path == namespaceRoot {
-					return filepath.SkipDir
-				}
-				return walkErr
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			if strings.HasPrefix(entry.Name(), readinessProbePrefix) {
-				return nil
-			}
-
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			relativePath, err := filepath.Rel(s.root, path)
-			if err != nil {
-				return err
-			}
-			files = append(files, ManagedFileInfo{
-				RelativePath: filepath.ToSlash(relativePath),
-				Size:         info.Size(),
-				ModifiedAt:   info.ModTime(),
-			})
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
+	if err := installIdentity(file.Name(), identityPath); err != nil && !os.IsExist(err) {
+		return "", fmt.Errorf("publish storage identity: %w", err)
 	}
-
-	return files, nil
+	return readIdentity()
 }
 
 func hasTraversal(relativePath string) bool {
 	cleaned := filepath.Clean(relativePath)
-	return filepath.IsAbs(cleaned) || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator))
+	return cleaned == "." || !filepath.IsLocal(cleaned)
 }
 
 func NewManagedPath(namespace string, extension string) string {

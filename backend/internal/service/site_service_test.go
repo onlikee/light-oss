@@ -227,7 +227,7 @@ func newTestSiteServices(t *testing.T) (*repository.BucketRepository, *ObjectSer
 		t.Fatalf("initialize storage quota: %v", err)
 	}
 	storageBlobRepo := repository.NewStorageBlobRepository(db)
-	blobLifecycle := NewBlobLifecycleService(zap.NewNop(), db, localStorage, storageBlobRepo, 1024*1024)
+	blobLifecycle := NewBlobLifecycleService(zap.NewNop(), localStorage, storageBlobRepo, 1024*1024)
 	objectService := NewObjectService(db, bucketRepo, objectRepo, recycleRepo, localStorage, blobLifecycle)
 	siteService := NewSiteService(bucketRepo, siteRepo, objectService)
 	return bucketRepo, objectService, siteService

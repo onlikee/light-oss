@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -13,6 +14,9 @@ type responseWriter struct {
 	gin.ResponseWriter
 	status int
 }
+
+// Unwrap lets net/http response controls reach the underlying transport.
+func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *responseWriter) WriteHeader(code int) {
 	w.status = code
