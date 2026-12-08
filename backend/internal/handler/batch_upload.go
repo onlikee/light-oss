@@ -106,7 +106,7 @@ func buildUploadBatchItemsFromManifest(
 	for _, entry := range manifest {
 		fileField := strings.TrimSpace(entry.FileField)
 		relativePath := entry.RelativePath
-		if fileField == "" || strings.TrimSpace(relativePath) == "" {
+		if fileField == "" || relativePath == "" {
 			return nil, apperrors.New(http.StatusBadRequest, "invalid_batch_manifest", "manifest entry is invalid")
 		}
 		if _, exists := seenFileFields[fileField]; exists {

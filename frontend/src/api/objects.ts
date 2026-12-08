@@ -199,7 +199,7 @@ export async function uploadFolder(
   }
 
   const formData = new FormData();
-  if (params.prefix.trim() !== "") {
+  if (params.prefix !== "") {
     formData.append("prefix", params.prefix);
   }
   formData.append("visibility", params.visibility);

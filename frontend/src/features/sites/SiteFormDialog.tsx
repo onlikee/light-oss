@@ -170,10 +170,8 @@ export function SiteFormDialog({
       await onSubmit({
         ...formValue,
         bucket: formValue.bucket.trim(),
-        rootPrefix: formValue.rootPrefix.trim(),
         domains: parsedDomains,
-        indexDocument: formValue.indexDocument.trim() || "index.html",
-        errorDocument: formValue.errorDocument.trim(),
+        indexDocument: formValue.indexDocument || "index.html",
       });
       handleOpenChange(false);
     } catch {

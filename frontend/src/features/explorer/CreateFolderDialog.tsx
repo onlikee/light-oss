@@ -29,11 +29,11 @@ export function CreateFolderDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim()) {
+    if (!name) {
       return;
     }
 
-    await onSubmit(name.trim());
+    await onSubmit(name);
     setName("");
     setOpen(false);
   }
@@ -79,7 +79,7 @@ export function CreateFolderDialog({
             </Field>
           </FieldGroup>
           <DialogFooter>
-            <Button disabled={pending || !name.trim()} type="submit">
+            <Button disabled={pending || !name} type="submit">
               {pending ? (
                 <LoaderCircleIcon className="animate-spin" />
               ) : (

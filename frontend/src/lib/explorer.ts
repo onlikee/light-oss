@@ -6,7 +6,7 @@ export type ExplorerSortBy = (typeof explorerSortByValues)[number];
 export type ExplorerSortOrder = (typeof explorerSortOrderValues)[number];
 
 export function normalizeExplorerPrefix(value: string | null | undefined) {
-  const trimmed = (value ?? "").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  const trimmed = (value ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
   return trimmed ? `${trimmed}/` : "";
 }
 
@@ -101,7 +101,7 @@ export function getParentExplorerPrefix(prefix: string) {
 
 export function joinExplorerPath(prefix: string, name: string) {
   const normalizedPrefix = normalizeExplorerPrefix(prefix);
-  const normalizedName = name.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  const normalizedName = name.replace(/^\/+/, "").replace(/\/+$/, "");
   return normalizedName
     ? `${normalizedPrefix}${normalizedName}`
     : normalizedPrefix;

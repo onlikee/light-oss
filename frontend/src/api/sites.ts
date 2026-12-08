@@ -87,7 +87,7 @@ export async function uploadAndPublishSite(
   const manifest = buildFolderUploadManifest(params.files);
   const formData = new FormData();
   formData.append("bucket", params.bucket);
-  if (params.parentPrefix.trim() !== "") {
+  if (params.parentPrefix !== "") {
     formData.append("parent_prefix", params.parentPrefix);
   }
   formData.append("domains", JSON.stringify(params.domains));
@@ -136,7 +136,7 @@ export async function uploadFileAndPublishSite(
 ) {
   const formData = new FormData();
   formData.append("bucket", params.bucket);
-  if (params.parentPrefix.trim() !== "") {
+  if (params.parentPrefix !== "") {
     formData.append("parent_prefix", params.parentPrefix);
   }
   formData.append("domains", JSON.stringify(params.domains));

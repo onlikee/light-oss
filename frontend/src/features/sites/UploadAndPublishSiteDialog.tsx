@@ -158,8 +158,8 @@ export function UploadAndPublishSiteDialog({
           files: selectedFolderFiles,
           domains: parsedDomains,
           enabled,
-          indexDocument: indexDocument.trim() || "index.html",
-          errorDocument: errorDocument.trim(),
+          indexDocument: indexDocument || "index.html",
+          errorDocument,
           spaFallback,
         });
       } else if (selectedFile) {
@@ -170,7 +170,7 @@ export function UploadAndPublishSiteDialog({
           file: selectedFile,
           domains: parsedDomains,
           enabled,
-          errorDocument: errorDocument.trim(),
+          errorDocument,
           spaFallback,
         });
       }
@@ -491,5 +491,5 @@ function getUploadFileName(file: File | null) {
   }
 
   const segments = file.name.replace(/\\/g, "/").split("/");
-  return segments[segments.length - 1]?.trim() ?? "";
+  return segments[segments.length - 1] ?? "";
 }

@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { explorerPageSizes, parseExplorerLimit } from "./explorer";
+import {
+  explorerPageSizes,
+  joinExplorerPath,
+  normalizeExplorerPrefix,
+  parseExplorerLimit,
+} from "./explorer";
 
 describe("explorer helpers", () => {
+  it("preserves spaces when composing object keys from names and prefixes", () => {
+    expect(normalizeExplorerPrefix("/ assets /")).toBe(" assets /");
+    expect(joinExplorerPath(" assets /", "logo.svg ")).toBe(
+      " assets /logo.svg ",
+    );
+    expect(joinExplorerPath("", " ")).toBe(" ");
+  });
   it("only includes page sizes accepted by the explorer API", () => {
     expect(explorerPageSizes).toContain(10);
     expect(explorerPageSizes).toContain(20);

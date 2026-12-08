@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,7 +89,13 @@ func TestMultipartSitePublishingPreservesExactKeys(t *testing.T) {
 			wantRoot := " parent /"
 			if directory {
 				target = "/api/v1/sites/publish"
-				fields["manifest"] = `[{"file_field":"file","relative_path":" child / page "}]`
+				fields["manifest"] = `[
+					{"file_field":"file","relative_path":" child / page "},
+					{"file_field":"plain","relative_path":" child /logo.svg"},
+					{"file_field":"spaced","relative_path":" child /logo.svg "}
+				]`
+				files["plain"] = multipartUploadFile{Filename: "logo.svg", Content: "plain"}
+				files["spaced"] = multipartUploadFile{Filename: "logo.svg ", Content: "trailing"}
 				fields["index_document"] = " page "
 				wantRoot += " child /"
 			}
@@ -112,6 +119,61 @@ func TestMultipartSitePublishingPreservesExactKeys(t *testing.T) {
 				t.Fatalf("wrong site configuration: %+v", site)
 			}
 			assertSiteVersion(t, router, "deploy.localhost", "/", "published", http.StatusOK)
+			if directory {
+				assertSiteVersion(t, router, "deploy.localhost", "/logo.svg", "plain", http.StatusOK)
+				assertSiteVersion(t, router, "deploy.localhost", "/logo.svg%20", "trailing", http.StatusOK)
+			}
 		})
 	}
+}
+
+func TestWhitespaceOnlyObjectKeyUploadSignAndDelete(t *testing.T) {
+	router := newTestRouter(t, 8*1024)
+	createBucket(t, router, "exact-keys")
+	const endpoint = "/api/v1/buckets/exact-keys/objects/"
+	uploadObject(t, router, endpoint+"file", "plain", "public")
+	uploadObject(t, router, endpoint+"file%20", "trailing", "public")
+
+	batch := newMultipartBatchUploadRequest(t, endpoint+"batch", map[string]string{
+		"manifest": `[{"file_field":"one","relative_path":" "}]`,
+	}, map[string]multipartUploadFile{
+		"one": {Filename: "data.txt", Content: "space"},
+	})
+	batchRec := httptest.NewRecorder()
+	router.ServeHTTP(batchRec, batch)
+	if batchRec.Code != http.StatusCreated {
+		t.Fatalf("batch upload: %d %s", batchRec.Code, batchRec.Body.String())
+	}
+
+	sign := httptest.NewRequest(http.MethodPost, "/api/v1/sign/download", strings.NewReader(
+		`{"bucket":"exact-keys","object_key":" ","expires_in_seconds":300}`))
+	sign.Header.Set("Authorization", "Bearer dev-token")
+	sign.Header.Set("Content-Type", "application/json")
+	signRec := httptest.NewRecorder()
+	router.ServeHTTP(signRec, sign)
+	if signRec.Code != http.StatusOK {
+		t.Fatalf("sign: %d %s", signRec.Code, signRec.Body.String())
+	}
+	var result apiEnvelope[signResponse]
+	decodeJSON(t, signRec.Body.Bytes(), &result)
+	signed, err := url.Parse(result.Data.Path)
+	if err != nil || signed.EscapedPath() != endpoint+"%20" {
+		t.Fatalf("expected escaped space in signed path, got %q (%v)", result.Data.Path, err)
+	}
+	read := httptest.NewRequest(http.MethodGet, signed.RequestURI(), nil)
+	readRec := httptest.NewRecorder()
+	router.ServeHTTP(readRec, read)
+	if readRec.Code != http.StatusOK || readRec.Body.String() != "space" {
+		t.Fatalf("signed download: %d %s", readRec.Code, readRec.Body.String())
+	}
+
+	remove := httptest.NewRequest(http.MethodDelete, endpoint+"%20", nil)
+	remove.Header.Set("Authorization", "Bearer dev-token")
+	removeRec := httptest.NewRecorder()
+	router.ServeHTTP(removeRec, remove)
+	if removeRec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", removeRec.Code, removeRec.Body.String())
+	}
+	assertSiteVersion(t, router, "localhost", endpoint+"file", "plain", http.StatusOK)
+	assertSiteVersion(t, router, "localhost", endpoint+"file%20", "trailing", http.StatusOK)
 }

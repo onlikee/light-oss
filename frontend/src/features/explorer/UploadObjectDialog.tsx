@@ -75,7 +75,7 @@ export function UploadObjectDialog({
 
     try {
       await onSubmit({
-        objectKey: objectKey.trim() || selectedFile.name,
+        objectKey: objectKey || selectedFile.name,
         file: selectedFile,
         visibility,
       });

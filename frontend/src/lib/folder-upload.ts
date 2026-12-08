@@ -8,10 +8,7 @@ export function getFolderRelativePath(file: File) {
     "webkitRelativePath" in file && typeof file.webkitRelativePath === "string"
       ? file.webkitRelativePath
       : "";
-  const normalizedPath = relativePath
-    .replace(/\\/g, "/")
-    .replace(/^\/+/, "")
-    .trim();
+  const normalizedPath = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
 
   if (!normalizedPath) {
     throw new Error("Folder upload requires relative paths");
@@ -34,11 +31,11 @@ export function getFolderUploadTopLevelName(files: File[]) {
   }
 
   const [topLevelName = ""] = getFolderRelativePath(firstFile).split("/");
-  return topLevelName.trim();
+  return topLevelName;
 }
 
 export function normalizeFolderUploadParentPrefix(value: string) {
-  const normalized = value.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  const normalized = value.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized) {
     return "";
   }

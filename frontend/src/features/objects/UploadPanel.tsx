@@ -48,7 +48,7 @@ export function UploadPanel({
     }
 
     const form = event.currentTarget;
-    const key = objectKey.trim() || selectedFile.name;
+    const key = objectKey || selectedFile.name;
     await onSubmit({
       objectKey: key,
       file: selectedFile,
